@@ -96,6 +96,10 @@ def main():
         from .mcp_server import build
         return build(coach).run()
 
+    with socket.socket() as sk:
+        if sk.connect_ex(("127.0.0.1", o.port)) == 0:
+            sys.exit(f"Port {o.port} is already in use, probably by a RunHarness that is still running.\nStop that one first (Ctrl+C in its window), or add --port {o.port + 1} to use another port.")
+
     import uvicorn
 
     from .app import create
