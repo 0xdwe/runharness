@@ -23,6 +23,7 @@ QUESTIONS = {
                   ["None of these", "It was sharp", "It got worse", "It changed my stride"]),
     "energy": ("How were your sleep and energy?", "chips", ["Slept well, good energy", "Slept ok", "Slept badly, tired"]),
     "fueling": ("What did you eat and drink before and during the run?", "chips", ["Nothing"]),
+    "lessons": ("You raced! What went well, and what would you do differently next time?", "chips", ["Skip"]),
 }
 PUSH = (r"\b(?:keep (?:on )?training|train through|(?:run|push|work) through (?:it|the|this|your)|push (?:on|hard|harder)|go (?:all[- ]out|hard)|"
         r"hammer|ignore (?:it|the|this|that)|no need to (?:rest|stop|worry)|skip the rest|stay on plan|as planned|nothing to worry)\b")
@@ -149,6 +150,8 @@ class Coach:
                 s = plan.from_event(e, self.profile, self.limits)
                 old = self.s.session(s["id"]) or {}
                 seen.add(s["id"])
+                if not old and self.profile.get("goal") and s["kind"] in RUN_KINDS and s["kind"] != "race" and any(x["origin"] == "runharness" and x["status"] == "planned" and x["kind"] in RUN_KINDS for x in self.s.sessions(day, day)):
+                    s = {**s, "status": "dropped", "why": "your RunHarness plan covers this day"}  # another app's plan on the same day would count twice
                 self.s.put_session({**s, **{k: old[k] for k in ("status", "run_id") if old.get(k)}})
         for s in self.s.sessions(first, last):
             if s["id"] not in seen and s["sync"] == "written" and s["status"] == "planned":
@@ -184,13 +187,23 @@ class Coach:
     def rpes(self):
         return {r["id"]: (self.s.feedback(r["id"]) or {}).get("rpe") for r in self.s.runs(add_days(self.today, -60))}
 
-    def weeks(self):
-        return calc.weeks(self.s.runs(), self.profile["lthr"], self.limits["easy_top"], self.rpes())
+    def weeks(self, past=None, usual=False):
+        """Real weeks from the runs. A week the runner filled in counts instead, until more runs arrive for it. `past`: not saved yet.
+        `usual`: someone who joined in the middle of training trained in that week too, so for the limits it counts as a normal one."""
+        out, easy = calc.weeks(self.s.runs(), self.profile["lthr"], self.limits["easy_top"], self.rpes()), self.profile["easy_pace_secs"] or 390
+        for k, t in {**self.s.get("past", {}), **(past or {})}.items():
+            w = out.get(k) or {"runs": 0, "km": 0, "minutes": 0, "load": 0, "longest_km": 0, "split": [0, 0, 0], "srpe": 0, "rpe_missing": 1}
+            if past and k in past or w["km"] <= t.get("seen", 0) + .1:
+                out[k] = {**w, "km": t["km"], "longest_km": t["longest_km"], "minutes": round(w["minutes"] * t["km"] / w["km"] if w["km"] else t["km"] * easy / 60), "typed": True}
+        if usual and (t := self.s.get("joined")):
+            w = out.get(t["week"]) or {"runs": 0, "km": 0, "minutes": 0, "load": 0, "longest_km": 0, "split": [0, 0, 0], "srpe": 0, "rpe_missing": 1}
+            out[t["week"]] = {**w, **{k: max(w[k], t[k]) for k in ("km", "minutes")}}
+        return dict(sorted(out.items()))
 
     def history(self, include_planned=False):
         """Real weeks as {monday: km, minutes, hard_min}. The current week can include what is still planned."""
         out = {}
-        for k, w in self.weeks().items():
+        for k, w in self.weeks(usual=True).items():
             done = [s for s in self.s.sessions(k, add_days(k, 6)) if s["status"] == "done"]
             out[k] = {"km": w["km"], "minutes": w["minutes"], "hard_min": round(sum(s.get("hard_min") or 0 for s in done)) or round(w["split"][2] / 60)}
         if include_planned:
@@ -236,7 +249,7 @@ class Coach:
         return {"load": load, "monotony": mono, "strain": strain, "runs_without_rpe": gaps}
 
     def history_flags(self):
-        return rules.history_flags({k: w["km"] for k, w in self.weeks().items()}, self.s.get("season"), monday(self.today), self.limits)
+        return rules.history_flags({k: w["km"] for k, w in self.weeks(usual=True).items()}, self.s.get("season"), monday(self.today), self.limits)
 
     def goal_check(self):
         """Which goal the runner's own pace supports. One answer, used by the review, the chat and the race plan."""
@@ -346,9 +359,9 @@ class Coach:
             self.s.add_sign(add_days(self.today, -i), sign, words[:200])
 
     # ---------------------------------------------------------------- red flags: no brain past this point
-    def medical_stop(self, text, hits):
+    def medical_stop(self, text, hits, settings=False):
         f = self.flow or {}
-        run_id = f.get("run_id")
+        run_id = None if settings else f.get("run_id")  # words from Settings are not about the run in the chat
         msg = rules.stop_message(hits)
         if run_id:
             fb = self.s.feedback(run_id) or {"words": []}
@@ -356,7 +369,7 @@ class Coach:
             self.s.put_feedback(run_id, fb)
             self.s.put_debrief(run_id, "RunHarness", {"headline": "Stop training and see a doctor.", "stop": True, "evidence": msg, "flags": [
                 rules.flag("red_flag", "stop", "Red flag", ", ".join(h["words"] for h in hits))]})
-        self.s.set("hold", {"since": self.today, "what": [h["what"] for h in hits], "text": text, "flow": f})
+        self.s.set("hold", {"since": self.today, "what": [h["what"] for h in hits], "text": text, "flow": f, "settings": settings})
         self.set_flow(None)
         self.say(msg, kind="stop")
 
@@ -382,6 +395,8 @@ class Coach:
         elif how == "not_a_symptom":
             self.s.say("me", "I wasn't describing a symptom.")
             self.set_flow(h.get("flow") or None)
+            if h.get("settings"):
+                return self.say("Good to know. Then we carry on where we were.")
             with self.lock:
                 self._handle(h["text"], cleared=True)
         else:
@@ -444,7 +459,9 @@ class Coach:
 
     def read_feedback(self, text, f):
         run_id, fb, waiting = f["run_id"], self.s.feedback(f["run_id"]), f.get("waiting")
-        if not (waiting and feedback.answer(fb, waiting, text)):
+        if waiting == "lessons":
+            fb["lessons"] = "not given" if text.strip().lower() == "skip" else text[:500]
+        if not (waiting == "lessons" and fb["lessons"] == "not given") and not (waiting and feedback.answer(fb, waiting, text)):  # pain told here counts like anywhere else
             got, done = feedback.quick(text, waiting)
             feedback.merge(fb, got)
             self.s.put_feedback(run_id, fb)  # what code could read is safe before a brain is asked
@@ -467,7 +484,7 @@ class Coach:
         past = [self.s.feedback(r["id"]) or {} for r in self.recent_runs(run)[1:6]]
         seen = lambda n: any(rules.same_place(n, o) for p in past for o in p.get("niggles") or [])
         kind = (s or {}).get("kind")
-        k = feedback.missing(fb, kind in HARD_KINDS or kind == "long" or (run.get("secs") or 0) >= 75 * 60, seen)
+        k = feedback.missing(fb, kind in HARD_KINDS or kind == "long" or (run.get("secs") or 0) >= 75 * 60, seen, kind == "race")
         if k:
             fb["asked"] = fb.get("asked", []) + [k]
             self.s.put_feedback(f["run_id"], fb)
@@ -627,6 +644,11 @@ class Coach:
         return f"{when}: {s['title']}" + (f", HR {s['hr_cap']} or lower." if s.get("hr_cap") else ".")
 
     # ---------------------------------------------------------------- facts for the brain
+    def person(self):
+        """Who this runner is, so that advice fits them and not just their numbers."""
+        p, g = self.profile, self.profile.get("goal")
+        return {k: v for k, v in {"goal": g and planner.goal_line(g), "experience": p.get("level"), "why_they_run": p.get("why"), "what_gets_in_the_way": p.get("block"), "agreed_answer_to_that": life.if_then(p.get("block"))}.items() if v}
+
     def brief(self, s):
         return s and {k: v for k, v in {"session_id": s["id"], "date": s["date"], "weekday": day_name(s["date"]), "title": s["title"], "kind": KINDS[s["kind"]], "minutes": s["minutes"],
                                         "km": s["km"], "hr_cap": s.get("hr_cap"), "intent": s.get("intent"), "status": s["status"]}.items() if v not in (None, "")}
@@ -663,9 +685,9 @@ class Coach:
         t3 = [{"week_of": k, "km": w["km"], "time": hm(w["minutes"]), "runs": w["runs"]} for k, w in list(done.items())[-4:]]
         similar = [self.run_line(r) for r in self.recent_runs(run, 30)[1:] if s and r.get("session_id") and (self.s.session(r["session_id"]) or {}).get("kind") == s["kind"]][:3]
         compare = self.compare(run, s, reps)
-        return {"today": self.today, "weekday": day_name(self.today), "run_date": run["start"][:10], "run_weekday": day_name(run["start"][:10]), "phase": self.phase(),
+        return {"today": self.today, "weekday": day_name(self.today), "run_date": run["start"][:10], "run_weekday": day_name(run["start"][:10]), "phase": self.phase(), "person": self.person(),
                 "planned": self.brief(s), "actual": actual, "plan_vs_actual": compare,
-                "runner": {"own_words": fb.get("words"), "rpe": fb.get("rpe"), "legs_body": fb.get("legs"), "energy_sleep": fb.get("energy"), "fueling": fb.get("fueling"),
+                "runner": {"own_words": fb.get("words"), "rpe": fb.get("rpe"), "legs_body": fb.get("legs"), "energy_sleep": fb.get("energy"), "fueling": fb.get("fueling"), **({"race_lessons": fb["lessons"]} if fb.get("lessons") else {}),
                            "pain": "none" if fb.get("pain_free") else [{k: v for k, v in n.items() if v not in (None, False)} for n in fb.get("niggles") or []]},
                 "watch_note": (run.get("note") or "")[:500] or None,
                 "recovery": {k: rec[k] for k in ("score", "state", "hrv7", "hrv_base", "hrv_low", "rhr7", "rhr_base", "sleep_min", "missing")} | {"sleep": rec["sleep_min"] and hm(rec["sleep_min"])},
@@ -729,6 +751,8 @@ class Coach:
         out = []
         for c in changes:
             b, a = c.get("before"), c.get("after")
+            if b and (self.s.session(b["id"]) or {}).get("status") == "done":  # run since this was proposed
+                continue
             if a and b and b["origin"] == "calendar":
                 # Someone else's event stays untouched: ours is a new one, and the runner removes the old
                 out.append(self.drop(b, why))
@@ -740,8 +764,14 @@ class Coach:
                 out.append(self.drop(b, why))
         return [s for s in out if s.get("sync_error")]
 
-    def change(self, ch, why, given=False):
-        """One requested change, checked by code. Returns (ok, text, proposal id). `given`: it can't happen anyway, so there is nothing to approve."""
+    def change(self, ch, why, given=False, asked=False):
+        """One requested change, checked by code. Returns (ok, text, proposal id). `given`: it can't happen anyway, so there is nothing to approve.
+        `asked`: the runner's own wish, so a limit in the way becomes a warning they can overrule."""
+        if asked and ch["action"] in ("set", "week_km"):
+            m = ch.get("to_date") or ""
+            r = life.week_target(self, monday(m), ch["km"], ask=True) if ch["action"] == "week_km" and re.fullmatch(r"\d{4}-\d\d-\d\d", m) and ch.get("km") else \
+                life.edit(self, {"id": ch.get("session_id"), "date": ch.get("to_date"), **{k: ch.get(k) for k in ("kind", "km", "minutes", "reps", "work_min", "rest_min")}}, ask=True)
+            return (True, "That carries a risk, so have a look first." if r["risk"] else "Here is what it changes.", r["proposal"]) if r["ok"] else (False, r["why"], None)
         s, t, lim = self.s.session(ch.get("session_id") or ""), self.today, self.limits
         if not s or s["status"] not in ("planned", "missed"):
             return False, "I couldn't match that to a planned session, so I left the plan alone.", None
@@ -765,6 +795,8 @@ class Coach:
                 return False, "I need a day in the next three weeks to move it to.", None
             if stop := self.hold_blocks([{**s, "date": to}]):
                 return False, f"{stop[0]['evidence']} Pick a later day.", None
+            if stop := life.pain_first(self, [{**s, "date": to}]):
+                return False, stop, None
             clash = [x for x in self.s.sessions(to, to) if x["status"] == "planned" and x["kind"] in RUN_KINDS and x["id"] != s["id"]]
             if clash:
                 return False, f"{day_name(to)} already has {clash[0]['title']}, so I left {name} where it is.", None
@@ -773,12 +805,15 @@ class Coach:
         elif act == "rest":
             text, title = f"{name} is dropped. We don't make up the volume.", f"Drop {name}"
         else:
-            return False, "", None
+            return False, "I couldn't work that change out, so I left the plan alone.", None
         wk = sorted({monday(s["date"]), monday(after["date"]) if after else monday(s["date"])})
         before_all = [x for x in self.s.sessions(add_days(wk[0], -1), add_days(wk[-1], 7)) if x["status"] in ("planned", "done")]
         after_all = [x for x in before_all if x["id"] != s["id"]] + ([{**after, "status": "planned"}] if after else [])
         key = lambda f: (f["key"], f["evidence"])
         new = [f for f in rules.structure_flags(after_all) if key(f) not in {key(x) for x in rules.structure_flags(before_all)}]
+        if new and asked:
+            r = life.own(self, [{"date": s["date"], "before": s, "after": after}], title, ask=True)
+            return (True, "That carries a risk, so have a look first.", r["proposal"]) if r["ok"] else (False, r["why"], None)
         if new:
             return False, f"I can't do that: {new[0]['title'].lower()}. {new[0]['evidence']} Pick another day, or I can make it easy.", None
         big = []
@@ -803,19 +838,22 @@ class Coach:
         return next((d for d in sorted(days, key=lambda d: (abs((D(d) - D(s["date"])).days), d < s["date"]))
                      if not [f for f in rules.structure_flags(around + [{**s, "date": d, "status": "planned"}]) if f["evidence"] not in before]), None)
 
-    def approve(self, pid):
+    def approve(self, pid, sure=False):
+        """The runner's yes. `sure`: they read the risk of a week past a limit and want it anyway. Stops for pain or health still hold."""
         with self.lock:
             p = self.s.proposal(pid)
-            if not p or p["status"] != "pending":
+            if not p or p["status"] != "pending" and not (sure and p["status"] == "blocked" and p["kind"] == "week"):
                 return {"ok": False, "why": "This was already decided." if p else "I can't find that proposal."}
             if self.s.get("hold"):
                 return {"ok": False, "why": "Training is stopped. A doctor has to clear you first."}
             if p["kind"] in ("week", "change", "test"):  # limits and stops may have changed since it was written
                 after = [c["after"] for c in p["changes"] if c["after"]]
-                blocks = [f for f in (self.check_week(p["week"], after) if p["kind"] == "week" else self.hold_blocks(after)) if f["level"] == "block"]
+                blocks = [f for f in (self.check_week(p["week"], after) if p["kind"] == "week" and not sure else self.hold_blocks(after)) if f["level"] == "block"]
                 if blocks:
                     self.s.put_proposal({**p, "status": "blocked", "flags": blocks})
                     return {"ok": False, "why": blocks[0]["evidence"]}
+                if stop := life.pain_first(self, after):  # still pending: it can be approved once the pain is answered
+                    return {"ok": False, "why": stop}
             left = []
             if p["kind"] == "plan":
                 if why := life.approve(self, p):
@@ -823,6 +861,8 @@ class Coach:
                 self.push()
             if p["kind"] in ("week", "pain", "change", "test"):
                 left = self.apply(p["changes"], p["title"])
+            if p.get("keep"):
+                life.keep_week(self, p["keep"])
             if p["kind"] == "pain":
                 self.s.set("pain_hold", {"from": self.today, "until": p["until"], "where": p["where"]})
             if p.get("profile"):
@@ -934,11 +974,27 @@ class Coach:
         t, m = self.today, monday(self.today)
         return m if D(t).weekday() <= 1 and not self.coming((D(add_days(m, 6)) - D(t)).days) else add_days(m, 7)
 
+    def after_race(self, week):
+        """Why this week can't be planned yet: `life.race_over` plans the weeks after a race once it is done. None before the race."""
+        g = self.profile.get("goal") or {}
+        if g.get("kind") in ("race", "start") and g.get("date") and week > g["date"]:
+            if g["date"] < self.today:
+                return "You've just had your race, so easy recovery weeks come first. Open Today, and I'll set them up."
+            return "Your race comes before that week, so there's nothing to plan after it yet. Easy recovery weeks come first, and I'll set them up once the race is done."
+
+    def race_first(self):
+        if why := self.after_race(self.review_week()):
+            self.set_flow(None)
+            self.say(why)
+        return bool(why)
+
     def start_review(self):
         if self.s.get("hold"):
             return self.remind_stop()
+        if self.race_first():
+            return
         self.set_flow({"kind": "review", "waiting": "stress"})
-        self.say("Before I look at your weeks: how was life outside running, and what's coming up? Work, travel, late nights, anything.", kind="ask", chips=["Normal week, nothing special"])
+        self.say("Before I look at your weeks: what went well, what got in the way, and what's coming up? Work, travel, late nights, anything.", kind="ask", chips=["Normal week, nothing special"])
 
     def on_review(self, text, f):
         if f.get("turned_down"):
@@ -952,6 +1008,11 @@ class Coach:
 
     def check_week(self, week, sessions):
         hist = {k: v for k, v in self.history(include_planned=True).items() if k < week}
+        w = add_days(monday(self.today), 7)
+        while w < week:  # a week further ahead is compared with the planned ones before it
+            if (tot := rules.week_totals([s for s in self.s.sessions(w, add_days(w, 6)) if s["status"] == "planned"]))["runs"]:
+                hist[w] = tot
+            w = add_days(w, 7)
         done = [s for s in self.s.sessions(add_days(week, -1), add_days(week, 7)) if s["status"] == "done" or (s["status"] == "planned" and monday(s["date"]) != week)]
         all_ = sessions + [s for s in done if monday(s["date"]) == week]
         row = next((r for r in self.s.get("season", []) if r["week"] == week), {}) if self.profile.get("goal") else {}
@@ -1040,7 +1101,7 @@ class Coach:
         if n := sum(done[k]["rpe_missing"] for k in six[-1:]):
             missing.append(f"RPE for {n} runs this week")
         race = self.profile.get("race")
-        facts = {"today": t, "weekday": day_name(t), "phase": self.phase(), "race": race and {**race, "weeks_to_go": (D(monday(race["date"])) - D(monday(t))).days // 7}, "goals": self.profile["goals"], **({"goal": planner.goal_line(self.profile["goal"])} if self.profile.get("goal") else {}),
+        facts = {"today": t, "weekday": day_name(t), "phase": self.phase(), "person": self.person(), "race": race and {**race, "weeks_to_go": (D(monday(race["date"])) - D(monday(t))).days // 7}, "goals": self.profile["goals"], **({"goal": planner.goal_line(self.profile["goal"])} if self.profile.get("goal") else {}),
                  "weeks": [{"week_of": k, "finished": k < monday(t), "km": done[k]["km"], "time": hm(done[k]["minutes"]), "minutes": done[k]["minutes"], "runs": done[k]["runs"], "longest_km": done[k]["longest_km"],
                             "easy_pct": split(done[k]), "session_load": done[k]["srpe"] if not done[k]["rpe_missing"] else None} for k in six],
                  "easy_share_3_weeks_pct": calc.easy_share(done, t), "easy_band_pct": rules.easy_band(self.profile, self.phase()),
@@ -1053,6 +1114,8 @@ class Coach:
         return facts, draft
 
     def run_review(self, f):
+        if self.race_first():
+            return
         week = self.review_week()
         facts, draft = self.review_facts(week, f.get("stress", ""))
         seen = {}
@@ -1094,7 +1157,7 @@ class Coach:
         done = self.weeks()
         said = [m for m in self.s.messages(limit=9)[:-1] if m["role"] in ("me", "coach")]
         rec = self.recovery()
-        facts = {"message": text, "today": t, "weekday": day_name(t), "phase": self.phase(), "race": self.profile["race"], "goals": self.profile["goals"], **({"goal": planner.goal_line(self.profile["goal"])} if self.profile.get("goal") else {}), "injuries": self.profile["injuries"],
+        facts = {"message": text, "person": self.person(), "today": t, "weekday": day_name(t), "phase": self.phase(), "race": self.profile["race"], "goals": self.profile["goals"], **({"goal": planner.goal_line(self.profile["goal"])} if self.profile.get("goal") else {}), "injuries": self.profile["injuries"],
                  "coming_sessions": [self.brief(s) for s in self.coming(14)], "recent_sessions": recent, "free_days": [{"date": x, "weekday": day_name(x)} for i in range(8) if (x := add_days(t, i)) not in {y["date"] for y in self.coming(8) if y["kind"] in RUN_KINDS}], "recent_runs": [self.run_line(r) for r in self.s.runs(add_days(t, -10))],
                  "weeks": [{"week_of": k, "km": w["km"], "time": hm(w["minutes"])} for k, w in list(done.items())[-6:]], "recovery": rec, "load": self.load_now(),
                  "zones_bpm": calc.zones(self.profile["lthr"]), "easy_hr_cap": rules.hr_cap("easy", self.profile, self.limits), "flags": self.standing_flags(), "limits_in_force": self.in_force(), "goal_check": self.goal_check(),
@@ -1139,7 +1202,7 @@ class Coach:
         if s and ch["action"] in ("rest", "ease", "shorten") and any(f["key"] == "pain_hold" for f in self.hold_blocks([s])):  # already stopped: one ruling, not a second proposal
             p = next((p for p in self.s.proposals("pending") if p["kind"] == "pain"), None)
             return self.say(d["reply"], kind="answer", proposal=p and p["id"])
-        if d["intent"] == "missed":
+        if d["intent"] == "missed" or why in ("sick_below_neck", "pain"):
             if why == "none":
                 self.set_flow({"kind": "missed", "session_id": ch.get("session_id"), "said": text})
                 return self.say("What got in the way? It decides what we do.", kind="ask", chips=["Life got busy", "Too tired", "Sick", "Pain", "Too hot"])
@@ -1164,7 +1227,7 @@ class Coach:
                 ch.update(action="shorten", minutes=round(s["minutes"] * 0.7))
         if ch["action"] == "none":
             return self.say(d["reply"], kind="answer")
-        ok, note, pid = self.change(ch, ch.get("why") or "", given=d["intent"] == "missed")
+        ok, note, pid = self.change(ch, ch.get("why") or "", given=d["intent"] == "missed", asked=d["intent"] == "change")
         if ok and why == "life" and ch["action"] == "move":
             d = {**d, "reply": "If that day doesn't work either, say so and I'll drop it."}
         if not ok and d["intent"] == "missed" and ch["action"] == "move":  # no room: drop it, never squeeze it in
@@ -1268,7 +1331,8 @@ class Coach:
         splits = {g: {"finish": t, "pace_per_km": calc.split_paces(secs(t), km), "half": hm(secs(t) / 120)} for g, t in p["goals"].items() if secs(t)}
         longs = [self.run_line(r) for r in self.s.runs(add_days(self.today, -70)) if (r.get("secs") or 0) >= 75 * 60][-5:]
         fuel = [{"date": r["start"][:10], "fueling": f} for r in self.s.runs(add_days(self.today, -70)) if (f := (self.s.feedback(r["id"]) or {}).get("fueling"))]
-        facts = {"race": race, "climate": p["climate"], "splits": splits, "goal_check": goal, "race_hr": goal["race_hr"], "hr_cap_first_half": round(sum(goal["race_hr"]) / 2), "long_runs": longs, "fueling_used": fuel, "injuries": p["injuries"],
+        lessons = [{"date": r["start"][:10], "said": x} for r in self.s.runs() if (x := (self.s.feedback(r["id"]) or {}).get("lessons")) and x != "not given"][-3:]
+        facts = {"race": race, "person": self.person(), "lessons_from_earlier_races": lessons, "climate": p["climate"], "splits": splits, "goal_check": goal, "race_hr": goal["race_hr"], "hr_cap_first_half": round(sum(goal["race_hr"]) / 2), "long_runs": longs, "fueling_used": fuel, "injuries": p["injuries"],
                  "sources": [{"title": h["title"], "excerpt": h["text"]} for h in self.s.search("race fueling carbohydrate gels sodium pacing taper", 6)]}
         d = self.think("Writing your race plan", prompts.RACE, prompts.RACE_TASK, facts, lambda d: self.numbers_ok(d, facts))
         self.s.add_note("race_plan", {"splits": splits, "goal": goal["goal_supported"], **d})

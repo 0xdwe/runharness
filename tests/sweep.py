@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 
-from runharness import planner, rules
+from runharness import calc, planner, rules
 from runharness.calc import add_days
 
 START, LIM = "2030-05-13", rules.DEFAULTS
@@ -27,7 +27,8 @@ def cases():
             yield km, level, n, {"kind": "comeback", "weeks_off": off, "before_km": km, "cause": cause}, {}
         for dist in (5, 10, 21.1, 42.2):
             yield km, level, n, {"kind": "recover", "km": dist, "date": add_days(START, -1)}, {}
-        yield km, level, n, {"kind": "start", "km": 5}, {}
+        for limit in ({}, {"max_min": 25}, {"max_min": 30}):
+            yield km, level, n, {"kind": "start", "km": 5}, limit
     # The life around it: little time, both dials at their ends, injury-prone, dislikes intervals, strength days, flat roads, time away
     for (km, level), n, dist, more in product(volumes[2:7:2], (3, 4, 5), (5, 10, 21.1, 42.2), (
             {"max_min": 45}, {"max_min": 60}, {"dials": {"volume": 2, "difficulty": 2}}, {"dials": {"volume": -2, "difficulty": -2}}, {"dials": {"volume": 2, "difficulty": -1}}, {"injury_prone": True},
@@ -39,6 +40,10 @@ def cases():
                 continue
             g, more = {**g, "tuneups": [{"date": add_days(START, 7 * 7 + 6), "km": 10, "name": "Town 10K"}]}, {}
         yield km, level, n, g, more
+    # In the middle of training for it, going ahead against advice, and with numbers of their own
+    for (km, level), n, dist, weeks, more in product(volumes[1:], (3, 4, 5), (10, 21.1, 42.2), (4, 8, 12), ({"mid": 1}, {"mid": 1, "max_min": 60}, {}, {"peak_km": 1.5}, {"peak_km": 1.8, "peak_long": 1.6, "peak_sure": True}, {"peak_km": .7})):
+        g = {"kind": "race", "km": dist, "date": add_days(START, 7 * weeks + 6), "aim": "faster", "anyway": True}
+        yield km, level, n, {**g, "since": add_days(START, -7 * max(14 - weeks, 0))} if "mid" in more else g, {k: round(v * km * (.36 if k == "peak_long" else 1), 1) if k in ("peak_km", "peak_long") else v for k, v in more.items()}
 
 
 def one(case):
@@ -48,11 +53,12 @@ def one(case):
     if goal["kind"] == "comeback":
         ws = {k: v for k, v in ws.items() if k < add_days(START, -7 * goal["weeks_off"])}
     p = {"goal": goal, "days": DAYS[n].split(), "long_day": "Sun", "level": level, "easy_pace_secs": easy, "onboarded": True, **more}
-    base = planner.baseline(ws, START, START, easy, km)
-    r = planner.propose(p, base, START, LIM)
+    mid = p.pop("mid", None)
+    base = planner.baseline(ws, START, START, easy, km, mid=bool(mid))
+    r = planner.propose(p, base, START, LIM, first_index=(calc.D(START) - calc.D(goal["since"])).days // 7 if mid else 0, new=True)
     label = f"{km} km, {level}, {n} days, {goal['kind']} {goal.get('km', goal.get('focus', ''))} {goal.get('date', goal.get('weeks_off', ''))} {goal.get('aim', '')} {more or ''}"
     if not r["ok"]:
-        bug = "I couldn't make this one safe" in r["why"] or not (r.get("dial") or r.get("better"))
+        bug = goal.get("anyway") or "I couldn't make this one safe" in r["why"] or not (r.get("dial") or r.get("better"))
         return ("failed" if bug else "declined"), goal["kind"], label, r["why"]
     bad = planner.check(r["profile"], r, base, LIM)  # judged again from scratch
     normal = [w["km"] for w in r["weeks"] if not w["down"]]

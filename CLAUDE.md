@@ -17,7 +17,7 @@ adjusted if needed. The plan adapts as real life happens.
 | The same, empty as on the first day | `uv run runharness --demo new` |
 | Allow a phone on the same network (pairing code needed) | `uv run runharness --phone` |
 | MCP server (coach from inside Claude Code or Codex) | `uv run runharness mcp` |
-| The 24 acceptance scenarios | `uv run pytest tests/test_scenarios.py -v` |
+| The acceptance scenarios | `uv run pytest tests/test_scenarios.py -v` |
 | Plans for every goal, days and volume, all judged (about a minute) | `uv run python tests/sweep.py` |
 | Everything | `uv run pytest -q` |
 
@@ -53,7 +53,7 @@ evidence, what it means, any rule flag that matters, next session.
 > with one more rep in the tank, so it was controlled. The earlier sessions were hot and rainy, so not all of this is
 > fitness. Friday stays truly easy: 45 min, HR 146 or lower.
 
-**Weekly review.** 6 weeks of volume, intensity, load, recovery, feedback. Ask once about life stress and the week ahead.
+**Weekly review.** 6 weeks of volume, intensity, load, recovery, feedback. Ask once what went well, what got in the way and what's coming up.
 Verdict: On track / Slightly behind / Needs adjustment / Ahead. Propose next week; write to the calendar after approval.
 
 **Missed session.** Ask why first. Life: move it if there's room, otherwise drop it, never make up volume. Tired: drop or go
@@ -64,6 +64,9 @@ rest days for pain, goal change): propose and wait.
 
 **Start.** "What do you want from running?" in the runner's own words or one tap. Confirm the goal in one line, then ask only what is
 missing, one question at a time, health first. Show the whole plan with its reasons before anything is saved.
+
+**Know the person.** The start asks why they run and what usually gets in the way (`profile.why`, `profile.block`). Code has an if-then answer ready
+(`life.if_then`) and shows it when a run was missed. Name what went right first, then at most one thing to work on. Never blame.
 
 **Also:** phase reviews, an LT1 drift test, a 30-min time trial, a race plan, and training questions answered from the
 runner's own sources with citations. Say so when the sources don't cover something.
@@ -85,18 +88,24 @@ runner's own sources with citations. Say so when the sources don't cover somethi
   `planner.propose`, so no change can sneak past a limit. `planner.check` judges, and `rules.py` holds the numbers.
 - **Start from reality.** The baseline is the last 4 weeks of real runs. Data beats the answer, and the plan says so kindly. Without
   data, start a little lower and adjust after 2 weeks.
-- **An honest no.** When the date, distance or time isn't realistic: say why, recommend one better option and one alternative, both
-  built and checked first. Never squeeze in an unsafe plan.
+- **An honest warning, then the runner's choice.** When a date, distance, time, week or workout goes past a limit: say why, what could go
+  wrong, and what we'd do instead (built and checked first). Then "Do it anyway" works. The texts are `rules.RISK`. Even then the plan
+  grows in the steps the limits allow, unless the runner set the number themselves.
+- **Never a choice:** a medical stop, a pain stop, easy-only days, clearance, under 18, and a first 5K before a longer race for someone who doesn't run yet. Only the runner overrules, in the app. A brain or MCP can at most
+  put the choice in front of them.
+- **Already training?** For a race within the usual plan length, ask. Take the last four weeks from the data, let the runner fix them, and
+  join a plan of the usual length where it would be by now (`life.joined`, `Coach.weeks(usual=True)`).
+- **Their numbers are easy to set,** by tap, and all but the last two also in one chat sentence: a week's km, the biggest week, the longest run, any workout, days, time per
+  day, likes. `life.week_target`, `life.peak`, `life.edit`, `life.prefs`.
 - **Explain it.** Every plan says why it has this shape. Every session says what it is for and how it should feel.
 - **Two dials,** volume and difficulty, move inside the limits and never past them.
 - **Intensity:** effort and the talk test for everyone, pace from a recent race, HR once a threshold is known. Label estimates. Never a
   max-HR test. One target type per workout, and each type is read back after writing.
-- **Clearance first:** heart symptoms or conditions, a current injury, pregnancy or recent birth. No plan until a professional says
+- **Clearance first:** heart symptoms or conditions, diabetes or kidney disease, a current injury, pregnancy or recent birth. No plan until a professional says
   yes. Adults only.
 - **Real life:** never add missed km back. A change that lowers the load is done and told. A change the runner asks for (days, date, goal,
   time away, dials, a smaller race) shows before and after and waits. Too easy or too hard needs a pattern, not one run.
-- **Moving a session** by hand warns first and names a better day. "Move it anyway" exists for structure warnings, never for a pain
-  stop, a medical stop or easy-only days.
+- **Moving a session** by hand warns first and names a better day. "Move it anyway" follows the same rule.
 - **A race time is a range,** with what it is based on and how sure it is. Never one promised time.
 - Everything is stored and calculated in km. Miles are converted in the last step, in `views.miles`.
 - Sources and judgement calls behind the numbers: [docs/TRAINING.md](docs/TRAINING.md). Update it when you change a number.
@@ -144,14 +153,18 @@ Intervals.icu drops repeats that have no blank lines around them, and absolute b
 
 ## Interface
 
+- **Welcome:** once, before the first question: what it does, what it needs (with what was found on this computer), what stays private.
 - **Start:** one question with a text box and tappable goals, short questions with a progress marker and Back, then the plan preview.
 - **Today:** next session, recovery, week progress, one coach message, large "I finished my run" button. It adapts to the goal: a race
   shows a countdown, general and maintenance show consistency, beginners see minutes and effort without jargon or empty charts.
 - **Chat:** Enter sends. RPE 1–10 and "no pain" are one-tap buttons; typing always works too.
 - **Plan:** week and season. Proposed changes as before/after with Approve and Reject. Drag a session on desktop, tap and Move on a phone.
-- **Log:** each run with its data, the runner's words and the debrief. **Trends** and **Settings**.
+- **Log:** weekly distance, time, longest run and number of runs as one chart, then each run with its data, the runner's words and the debrief.
+- **Trends:** one page. Every metric is a row with its word, number and sparkline, and its chart opens in place. **Settings**.
 - **Look:** [DESIGN.md](DESIGN.md). Soft sky (blue is clear, amber is a pain stop, red is a medical stop), white cards, rings.
   The same pages serve a phone and a wide browser window: from 900 px the bar moves to the top and pages use two columns.
+
+- **Pictures:** own line icons and drawings only, always next to words, no other company's logo. The road on Today is the real plan.
 
 A complete beginner should feel welcome, and an experienced runner shouldn't feel talked down to.
 
@@ -161,15 +174,17 @@ clipped or overlapping at 390 px wide or in a full browser window.
 ## Testing rules
 
 - Run the tests for what you changed, once. Run the full suite once at the end.
-- The 24 scenarios run with one command, on demo data and a scripted fake brain: (1) one-sentence feedback saved in full, no
+- The scenarios run with one command, on demo data and a scripted fake brain: (1) one-sentence feedback saved in full, no
   repeated questions; (2) 34.0 → 39.5 km blocked; (3) same shin pain 3 runs → 2 days off proposed; (4) sharp pain acts at once;
   (5) red flag beats any brain; (6) two overtraining signs for days → easy only; (7) recovery 68.75 go / 50 easy; (8) HRV
   missing → "not enough data"; (9) 61-min workout survives read-back, dropped repeat is caught; (10) no duplicate runs or
   weeks; (11) brain failure keeps feedback and offers retry; (12) switching brains keeps facts, flags and limits;
-  (13) zero to 5K is run-walk in minutes; (14) four races give four different plans; (15) an unsafe marathon is declined with better
+  (13) zero to 5K is run-walk in minutes; (14) four races give four different plans; (15) an unsafe marathon gets a warning with better
   options; (16) data beats the answer; (17) general training rolls without taper; (18) maintenance holds its volume; (19) a missed week
   is never made up; (20) switching goals keeps history and asks first; (21) race, recovery, next goal; (22) a reckless brain is
-  overruled; (23) clearance before a plan; (24) a marathon plan from before is untouched.
+  overruled; (23) clearance before a plan; (24) a marathon plan from before is untouched; (25) joining in the middle of training; (26) a risky goal is a warning, a health stop
+  isn't; (27) own weeks, peaks and workouts; (28) pain and medical stops beat "do it anyway"; (29) a wish in chat becomes a proposal;
+  (30) a question or a story changes nothing.
 - After a change in `planner.py` or `rules.py`, run the sweep. The target is zero failed.
 - Tests never touch the real keychain, the real calendar or the network.
 - Say what was tested only with fakes.

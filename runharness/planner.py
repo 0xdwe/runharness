@@ -312,6 +312,35 @@ def race_cues(p, km, secs, main):
     return [f"The first kilometre a little slower than you want, then {at}.", "The middle is where it's won: stay with the effort. Empty the tank in the last kilometre."]
 
 
+# ---------------------------------------------------------------- the runner's own numbers
+OWNED = {"week_km", "week_minutes", "week_back", "both_up", "long_spike", "long_twice", "too_long"}  # what a week set by the runner may break, after a warning
+
+
+def target(p, wk, hist):
+    """The km the runner set for this week, or None. It lapses when the weeks before it were much smaller than when they set it."""
+    t = (p.get("targets") or {}).get(wk)
+    before = max((hist.get(add_days(wk, -7 * i)) or {}).get("km") or 0 for i in (1, 2))
+    return t if t and before >= .8 * t["from"] else None
+
+
+def steep(p, built, base):
+    """Week by week to a peak that normal steps don't reach. Only ever made after the runner saw the risk and said yes."""
+    r = RACE[race_class(p["goal"]["km"])] if p["goal"]["kind"] == "race" else {"taper": ()}
+    rows = [w for w in built["weeks"] if w["sessions"] and (w["left"] is None or w["left"] >= len(r["taper"]))]
+    up, out, before = [w for w in rows if not w["down"]], {}, base["km"]
+    if not up:
+        return {}
+    climb = lambda now, top, i: now * (top / now) ** ((i + 1) / len(up)) if top and now and top > now else None
+    i = 0
+    for w in rows:
+        km, long = climb(max(base["km"], 1), p.get("peak_km"), i), climb(base["longest_km"] or w["long_km"], p.get("peak_long"), i)
+        part = .77 if w["down"] else 1
+        out[w["week"]] = {"km": round((km or w["km"] / part) * part, 1), "long": round((long or w["long_km"] / part) * part, 1), "from": round(before, 1)}
+        i += not w["down"]
+        before = max(before, out[w["week"]]["km"]) if w["down"] else out[w["week"]]["km"]
+    return out
+
+
 # ---------------------------------------------------------------- the whole plan
 def outline(g, start, weeks):
     """Weeks with their phase and, near a race, their share of normal volume. A rebuilt plan keeps the phases it began with."""
@@ -358,6 +387,10 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
     rows = outline(g, start, weeks)
     hist, usual = {k2: dict(v) for k2, v in base["history"].items()}, None
     ref = {"km": max(base["km"], 6), "minutes": max(base["minutes"], 6 * easy / 60), "hard_min": 0}
+    if p.get("peak_long"):  # the runner's own longest run counts more than the usual one for this race
+        r = {**r, "long_km": p["peak_long"], "long_min": max(20, p["peak_long"] * easy / 60)}
+    if p.get("peak_km") and p["peak_km"] < ref["km"]:
+        ref.update(km=p["peak_km"], minutes=ref["minutes"] * p["peak_km"] / ref["km"])
     if g["kind"] == "maintain":
         ref["km"] = g.get("anchor_km") or ref["km"]
     if g["kind"] in ("comeback", "recover") or base.get("back"):
@@ -369,12 +402,14 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
     room = ((min(len(p["days"]), 6) - 1) * min(p.get("max_min") or 90, 90) + cap_long) * 60 / easy
     calmer = (.65 if k == 42 else .85) if g.get("aim") == "finish" else 1  # finishing well needs less than getting faster
     aim = min(max(ref["km"] * (1 + (r["mult"] - 1) * calmer * (1 + .3 * vol)), r["aim"] if vol >= 0 else r.get("need", 0) * 1.05), max(95, ref["km"]), room)
+    if p.get("peak_km"):
+        aim = p["peak_km"]
     every = 3 if p["level"] in ("starting", "new") or p.get("injury_prone") else 4
     ups = max(1, round(sum(o["cut"] is None and o["phase"] != "Specific" for o in rows) * (every - 1) / every))
-    grow = min(max((aim / ref["km"]) ** (1 / ups) - 1, 0), (.03, .045, .06, .075, .09)[vol + 2])
+    grow = min(max((aim / ref["km"]) ** (1 / ups) - 1, 0), (.03, .045, .06, .075, .09)[4 if p.get("peak_km") else vol + 2])
     if g["kind"] == "maintain" or vol == -2 and g["kind"] == "general":
         grow = 0
-    elif g["kind"] == "general":
+    elif g["kind"] == "general" and not p.get("peak_km"):
         grow = {"endurance": .045, "speed": .02, "variety": .025, "habit": .02}[g.get("focus") or "endurance"] * (1 + .35 * vol)
     longest = [base["longest_km"] or 0]
     since, runs, out, cautious = base.get("since_down", 0), 0, [], base["source"] != "data" and g["kind"] not in ("recover", "maintain")
@@ -435,6 +470,8 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
             km, down, usual_next = ref["km"] * .75, True, {"km": ref["km"], "minutes": ref["minutes"]}
         if tune.get("km") and i < len(tune["km"]) and tune["km"][i]:
             km = tune["km"][i]
+        if own := target(p, wk, hist):  # the runner's own number beats the plan's and the brain's
+            km = own["km"]
         gentle = g["kind"] == "recover" or calm or cautious and idx < 2 or bool(usual) and (km < .75 * usual["km"] or i < (1 if base["off_weeks"] < 2 and g["kind"] != "comeback" else 2)) or injured and idx < 9
         back = max(longest[-4:]) or max(longest) * .6 or km * (SHARE[3] if km < 25 else SHARE[4])
         want_km, fit, tried = km, (.72, .8) if down and len(days) == len(p["days"]) else (.95, 1.05) if g["kind"] == "maintain" and not usual else (.94, 9), None
@@ -443,6 +480,8 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
             fit, per = (.94, 9), km
         big = max([w["long_min"] for w in out[-3:]] or [0]) >= VERY_LONG
         rest_long = k == 42 and big and (out[-1]["long_min"] >= VERY_LONG or o["left"] == len(r["taper"]) + 1)  # very long runs need two weeks to sink in, and the last one is three weeks before the race
+        if own:
+            rest_long = False
         if rest_long and not short:
             km = want_km = .92 * km
             gentle = gentle or g.get("aim") == "finish"
@@ -458,7 +497,7 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
             longest.append(max(s["km"] for s in sess))
             runs = max(runs, len(sess))
             continue
-        for f in (1, .97, 1.03, .94, 1.06, .91, 1.09, .88, 1.12, .85, .8, .75, .7, .62, .55) if not tune.get("km") else (1,):
+        for f in (1, .97, 1.03, .94, 1.06, .91, 1.09, .88, 1.12, .85, .8, .75, .7, .62, .55) if not (tune.get("km") or own) else (1, .97, 1.03, .94) if own else (1,):
             km = want_km * f
             mins = km * easy / 60
             most = min(p.get("max_min") or 999, step_up(back) * easy / 60 * .9) if back else p.get("max_min")
@@ -466,7 +505,7 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
             if o["left"] == 0:  # race week: just enough to stay sharp
                 hard = [(q[0], 1, 10, 0, (15, 10)) if q[0] in ("tempo", "mp", "hm") else (q[0], 5 if q[0] in FREE else 4, 1 if q[0] in FREE else 2, 2, (15, 10)) for q in hard[:1]]
             work = sum(q[1] * q[2] for q in hard) + (at[1] * at[2] if at else 0)
-            if not (short or tune.get("km") or usual) and work > ref["hard_min"] * 1.1 + 5 and km > ref["km"] * 1.02:
+            if not (short or tune.get("km") or own or usual) and work > ref["hard_min"] * 1.1 + 5 and km > ref["km"] * 1.02:
                 km = ref["km"] * 1.02  # raise volume or intensity in a week, not both
                 mins = km * easy / 60
             n = max(next(x for m, x in RUNS if mins >= m), min(runs or base.get("runs") or 0, 6), 3 if len(days) == 3 and mins >= 60 else 0)
@@ -488,6 +527,8 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
             elif k == 21 and not short and (o["phase"] == "Specific" and not at or len(out) > 1 and min(w["long_min"] for w in out[-2:]) >= 110):
                 long_km *= .85  # two long ones, then a shorter one
             long_min = max(20, min(5 * int(long_km * easy / 300 + .4), 5 * (cap_long // 5)))
+            if own and own.get("long"):
+                long_min = max(20, 5 * round(own["long"] * easy / 300))
             if calm:
                 long_min = min(long_min, 60)
             lively = not (g["kind"] == "recover" and i < len(rows) - 1) and p["level"] != "starting" and (idx >= 1 or base["source"] == "data") and (len(hard) + bool(at) < 2 or n >= 5) and not (usual and km < .7 * usual["km"]) and not (injured and idx < 8) and not rest_long
@@ -502,6 +543,8 @@ def build(p, base, start, lim, weeks=None, tune=None, first_index=0):
             tot = rules.week_totals([s for s in sess if not s.get("main")])
             broken = any(x["level"] == "block" or x["key"] in ("week_km", "week_minutes") for x in rules.week_flags(wk, sess, hist, lim, row.get("usual"))) or bool(spike(sess, back))
             miss = max(fit[0] * per - tot["km"], tot["km"] - fit[1] * per, 0)
+            if own:  # their number, as close as whole sessions get
+                broken, miss = False, round(abs(tot["km"] - own["km"]), 1)
             if not tried or (broken, miss) < tried[:2]:
                 tried = (broken, miss, sess)
             if not broken and not miss or f < .9 and not tried[0]:
@@ -589,8 +632,10 @@ def start_plan(p, base, start, lim):
             if d in gone:
                 continue
             reps, run, walk = s
-            while p.get("max_min") and 10 + reps * (run + walk) > p["max_min"] and reps > 1 and d != last:
+            while p.get("max_min") and 10 + reps * (run + walk) > p["max_min"] and reps > min(s[0], 2) and d != last:
                 reps -= 1
+            if p.get("max_min") and reps > 1 and 10 + reps * (run + walk) > p["max_min"] and d != last:
+                run = (p["max_min"] - 10) // reps - walk  # shorter repeats, never one without a walking break
             if reps == 1 and d == last:
                 run += {28: 3, 30: 5}.get(run, 0)  # one run closer to 5 km before the day itself
             if p.get("max_min") and reps == 1 and 10 + run > p["max_min"] and d != last:
@@ -599,7 +644,7 @@ def start_plan(p, base, start, lim):
         if i == n:  # the week of the first 5K: short runs, then the day itself
             day = g.get("date") or add_days(week, last)
             sess = [x for x in sess if x["date"] < add_days(day, -1)][:2]
-            sess = [plan.make(p, lim, x["date"], "runwalk", 0, 1, 20, 0) if stages and STAGES[stages[-1]][0] == 1 else x for x in sess]
+            sess = [plan.make(p, lim, x["date"], "runwalk", 0, 1, min(20, max((p.get("max_min") or 30) - 10, 10)), 0) if stages and STAGES[stages[-1]][0] == 1 else x for x in sess]
             mins = round(5 * p["easy_pace_secs"] / 60)
             race = plan.make(p, lim, day, "race", mins, km=5, note="Your first 5K. Walk whenever you want to: it still counts.")
             sess.append({**race, "title": g.get("name") or "Your first 5K", "main": True, "cues": ["Walk for 5 minutes first.", "Start slower than feels necessary.", "Walk breaks are fine, for example a minute at every kilometre."], "intent": "Your first 5K. Start slower than you think, and walk whenever you want to: it still counts.", "feel": "Relaxed at the start, proud at the end."})
@@ -629,7 +674,7 @@ def week_rules(p, lim, sessions, longest=None, phase=None, strict=False):
     train = [s for s in runs if s["kind"] != "race"]
     hard, top = [s for s in runs if is_hard(s) and not s.get("main")], most_hard(p)
     if len(hard) > max(top, sum(s["kind"] == "race" for s in hard)):
-        out.append(flag("too_many_hard", "block", "Too many hard days", f"{len(hard)} hard sessions in one week, and {'none fit' if not top else f'{top} is the most'} for you right now."))
+        out.append(flag("too_many_hard", "block", "Too many hard days", f"{len(hard)} hard session{'s' if len(hard) != 1 else ''} in one week, and {'none fit' if not top else f'{top} is the most'} for you right now."))
     if over := next((s for s in train if s["minutes"] > lim["long_max_min"] + 1), None):
         out.append(flag("too_long", "block", "Too long on your feet", f"{over['title']} on {day_name(over['date'])} goes past {hm(lim['long_max_min'])}."))
     if longest and (s := spike(train, longest)):
@@ -638,6 +683,8 @@ def week_rules(p, lim, sessions, longest=None, phase=None, strict=False):
         out.append(flag("easy_time", "block", "Not enough easy running", f"{easy_part(train):.0f}% of the week is easy, and it should be {easy_floor(p, phase) if phase else 80}% or more."))
     if p["goal"]["kind"] == "start" and any(s.get("target") != "effort" or s.get("hr_cap") for s in train):
         out.append(flag("beginner", "block", "Not for a first plan", "A run-walk plan goes by time and feel only."))
+    if p["goal"]["kind"] == "start" and phase == "Run-walk" and len(train) == len(runs) and (s := next((s for s in train if s["kind"] != "runwalk" or (s.get("shape") or {}).get("reps") == 1), None)):
+        out.append(flag("beginner_run", "block", "Too much running in one go", f"{s['title']} on {day_name(s['date'])} has no walking breaks, and you're still at the run-walk stage."))
     if strict:
         if s := next((s for s in train if WD[D(s["date"]).weekday()] not in p["days"]), None):
             out.append(flag("wrong_day", "block", "Not one of your days", f"{s['title']} is on {day_name(s['date'])}."))
@@ -649,7 +696,7 @@ def week_rules(p, lim, sessions, longest=None, phase=None, strict=False):
 
 def check(p, built, base, lim):
     """Every rule, on every week, from scratch. Returns the flags that forbid the plan. Empty means that the runner may see it."""
-    p, bad, prev = ready(p), [], []
+    p, bad, prev, mine = ready(p), [], [], False
     fresh = p["goal"]["kind"] == "start"
     hist, longest = {} if fresh else {k: dict(v) for k, v in base["history"].items()}, [0 if fresh else base["longest_km"] or 0]
     anchor = p["goal"].get("anchor_km") or base["km"]
@@ -663,6 +710,10 @@ def check(p, built, base, lim):
             top_min = max([x["minutes"] for x in s if x["kind"] in RUN_KINDS and x["kind"] != "race"] or [0])
             if top_min >= VERY_LONG + 5 and max([x["minutes"] for x in prev if x["kind"] in RUN_KINDS and x["kind"] != "race"] or [0]) >= VERY_LONG + 5:
                 flags.append(flag("long_twice", "block", "Two very long runs in a row", f"{top_min:g} min, one week after another run of more than {hm(VERY_LONG)}. The body needs about two weeks for one of these."))
+            set_now = bool(target(p, row["week"], hist))
+            if set_now or mine:  # they set this week themselves and saw the risk. The week after it only has to come down
+                flags = [f for f in flags if f["key"] not in (OWNED if set_now else {"long_twice"})]
+            mine = set_now
             bad += [{**f, "week": row["week"]} for f in flags if f["level"] == "block"]
         settle({"week": row["week"]}, s, hist)
         longest.append(max([x["km"] for x in s if x["kind"] in RUN_KINDS and not x.get("main")] or [0]))
@@ -709,18 +760,28 @@ def fits(p, built):
     normal = [w for w in built["weeks"] if w["left"] is not None and w["left"] >= len(r["taper"])] or built["weeks"][:1]
     peak, long_km, long_min = max(w["km"] for w in normal), max(w["long_km"] for w in normal), max(w["long_min"] for w in normal)
     weeks = built["weeks"][0]["left"]
-    ready_long = max(long_km, p.get("_longest") or 0) >= r["long_need"] or long_min >= .88 * r["long_min"]
+    ready_long = max(long_km, p.get("_longest") or 0) >= r["long_need"] * .97 or long_min >= .88 * r["long_min"]
     if peak < r["need"] * .97 or not ready_long:
         far = f"a long run near {r['long_need']:g} km{' or 2 h 40' if r['long_need'] > 20 else ''}"
         return (f"In {weeks} weeks I can safely get you to about {peak:.0f} km a week with a longest run of {long_km:.0f} km. "
                 + (f"A {r['name']} needs about {r['need']} km a week and {far} to go well." if peak < r["need"] * .97 else f"That's enough running in a week, but a {r['name']} also needs {far} to go well."))
 
 
-def propose(p, base, start, lim, tune=None, options=True, first_index=0):
-    """Build, judge, and answer honestly: {"ok": True, plan} or {"ok": False, "why", "better", "other"}."""
-    p = ready(p)
-    g = p["goal"]
-    no = lambda why, target=False: {"ok": False, "why": why, "goal": g, **(alternatives(p, base, start, lim, target) if options else {})}
+def propose(p, base, start, lim, tune=None, options=True, first_index=0, new=None):
+    """Build, judge, and answer honestly: {"ok": True, plan} or {"ok": False, "why", "risk", "better", "other", "can"}.
+
+    `can`: the runner may go ahead anyway. Their yes is `goal["anyway"]`, which only the start screen sets. It skips the advice about
+    being ready in time. The plan itself still has to pass every check. `new` asks for that advice on a plan that begins midway.
+    """
+    p, asked = ready(p), p
+    g, new = p["goal"], not first_index if new is None else new
+    sure = bool(g.get("anyway"))
+
+    def no(why, target=False, risk="unready"):
+        can = options and not sure and propose({**asked, "goal": {**asked["goal"], "anyway": True}}, base, start, lim, options=False, first_index=first_index, new=new)["ok"]
+        return {"ok": False, "why": why, "goal": g, "can": bool(can), "risk": rules.RISK[risk] if can else None, **(alternatives(p, base, start, lim, target) if options else {})}
+    if g["kind"] == "maintain" and p.get("peak_km"):
+        g = p["goal"] = {**g, "anchor_km": p["peak_km"]}
     if g["kind"] == "race":
         weeks = (D(monday(g["date"])) - D(monday(start))).days // 7
         if base["km"] < 5 and (g.get("can_run") or 0) < 20:
@@ -728,8 +789,8 @@ def propose(p, base, start, lim, tune=None, options=True, first_index=0):
                 return no(f"You're starting from very little running, and a {race_name(g['km'])} is a big first step. A first 5K comes first, and it's a goal of its own.")
             g = {**g, "kind": "start"}
             p = {**p, "goal": g}
-        elif weeks < 2 and not first_index:
-            return no(f"The race is {'this week' if weeks < 1 else 'next week'}. Training can't change much now, and extra work would only tire you.")
+        elif weeks < 2 and new and not (sure and weeks >= 0):
+            return no(f"The race is {'this week' if weeks < 1 else 'next week'}. Training can't change much now, and extra work would only tire you.", risk="late")
     if g["kind"] in ("general", "maintain", "comeback") and max(base["km"], g.get("before_km") or 0 if (g.get("weeks_off") or 0) < 9 else 0) < 5 and (g.get("can_run") or 0) < 20:
         g = {"kind": "start", "km": 5, "can_run": g.get("can_run") or 0, **{k: g[k] for k in ("since",) if g.get(k)}}  # nothing to build on yet: run-walk first
         p = {**p, "goal": g}
@@ -737,13 +798,16 @@ def propose(p, base, start, lim, tune=None, options=True, first_index=0):
         p.update(level="starting", easy_pace_secs=max(p["easy_pace_secs"], 450))
         if base["km"] >= 5:
             g = p["goal"] = {**g, "can_run": max(g.get("can_run") or 0, 10 if g.get("stage") is None else 0)}
-        if g.get("date") and (weeks := (D(monday(g["date"])) - D(monday(start))).days // 7) < 6 and (g.get("can_run") or 0) < 20:
+        if g.get("date") and (weeks := (D(monday(g["date"])) - D(monday(start))).days // 7) + (g.get("stage") or 0) < 6 and (g.get("can_run") or 0) < 20:
             return no(f"{'One week' if weeks == 1 else f'{weeks} weeks'} is too short to go from walking to a 5K without risking an injury. It usually takes 9 to 12.")
         if p.get("max_min") and p["max_min"] < 25:
             return no("A run-walk session needs about 30 minutes, with the warm-up walk. Could you find that three times a week?")
     p["_longest"] = base["longest_km"]
     built = build(p, base, start, lim, tune=tune, first_index=first_index)
-    if not options and g["kind"] == "race" and fits(p, built):
+    if p.pop("peak_sure", None) and short_of(p, built):
+        p["targets"] = {**(p.get("targets") or {}), **steep(p, built, base)}
+        built = build(p, base, start, lim, tune=tune, first_index=first_index)
+    if not options and not sure and new and g["kind"] == "race" and fits(p, built):
         return {"ok": False, "why": "", "goal": g}
     bad = check(p, built, base, lim)
     if bad:
@@ -756,23 +820,42 @@ def propose(p, base, start, lim, tune=None, options=True, first_index=0):
         return {"ok": False, "why": f"{bad[0]['title']}: {bad[0]['evidence']}", "flags": bad, "goal": g}
     rng = None
     if g["kind"] == "race":
-        if not first_index and (why := fits(p, built)):
+        if new and not sure and not p.get("peak_km") and (why := fits(p, built)):
             lower = p["dials"]["volume"] < 0 and not fits(p, build({**p, "dials": {**p["dials"], "volume": 0}}, base, start, lim))
             return {"ok": False, "dial": True, "goal": g, "why": "That's less running than this race needs. Turn the volume dial up a step."} if lower else no(why)
         peak = max(w["km"] for w in built["weeks"])
         rng = race_range(p, g["km"], peak, built["weeks"][0]["left"])
-        if g.get("secs") and rng and not first_index and g["secs"] < rng["low"] * .98:
-            return no(f"{clock(g['secs'])} is faster than I can honestly plan for by then. Based on {rng['basis']}, I'd expect {rng['text']}, and that already counts on you getting fitter.", True)
-    built.update(ok=True, range=rng, profile={k: v for k, v in p.items() if not k.startswith("_")})
+        if g.get("secs") and rng and new and not sure and g["secs"] < rng["low"] * .98:
+            return no(f"{clock(g['secs'])} is faster than I can honestly plan for by then. Based on {rng['basis']}, I'd expect {rng['text']}, and that already counts on you getting fitter.", True, "too_fast")
+    built.update(ok=True, range=rng, short=short_of(p, built), profile={k: v for k, v in p.items() if not k.startswith("_")})
     built["why"] = reasons(p, built, base)
     return built
+
+
+def short_of(p, built):
+    """What the runner asked for and what the plan reaches, when those differ."""
+    top, long = max(w["km"] for w in built["weeks"]), max(w["long_km"] for w in built["weeks"])
+    out = {k: (want, got) for k, want, got in (("km", p.get("peak_km"), top), ("long", p.get("peak_long"), long)) if want and got < .95 * want}
+    return out or None
+
+
+def joined_at(g, start):
+    """(first week, weeks behind them) for somebody who joins a plan of the usual length in the middle."""
+    since = min(start, add_days(monday(g["date"]), -7 * (RACE[race_class(g["km"])]["usual"][1] - 2)))
+    return since, (D(start) - D(since)).days // 7
 
 
 def alternatives(p, base, start, lim, target):
     """One better option and one alternative, both really built and checked first."""
     g, found = p["goal"], []
-    works = lambda goal, **more: propose({**p, "goal": goal, "dials": {"volume": 0, "difficulty": 0}, **more}, base, start, lim, options=False)["ok"]
-    plain = {k: v for k, v in g.items() if k not in ("secs", "tuneups")}
+
+    def works(goal, **more):
+        index = 0
+        if goal.get("trained") and goal["kind"] == "race":  # judged the way it will be built after a tap
+            since, index = joined_at(goal, start)
+            goal = {**goal, "since": since}
+        return propose({**p, "goal": goal, "dials": {"volume": 0, "difficulty": 0}, "peak_km": None, "peak_long": None, **more}, base, start, lim, options=False, first_index=index, new=True)["ok"]
+    plain = {k: v for k, v in g.items() if k not in ("secs", "tuneups", "anyway")}
     if target:
         rng = race_range(p, g["km"], base["km"] * 1.4, max(0, (D(g["date"]) - D(start)).days // 7))
         soft = {**g, "secs": round((.75 * rng["low"] + .25 * rng["high"]) / 60) * 60}
@@ -818,6 +901,12 @@ KEY = {5: "short, quick work decides a 5K", 10: "a 10K rewards a strong threshol
 def reasons(p, built, base):
     """Why the plan has this shape, in plain sentences."""
     g, ws, out = p["goal"], built["weeks"], []
+    if g.get("anyway"):
+        out.append("You chose to go ahead with this goal, and I'm with you. The plan still grows in steps your body can take, and it won't feel complete on race day. So start slower than you want to, and stop when something hurts.")
+    if g.get("trained"):
+        out.append(f"You're already in training, so this picks up where you are and starts with {({'Base': 'base', 'Build': 'building', 'Specific': 'race-specific', 'Taper': 'taper'})[ws[0]['phase']]} weeks.")
+    if set(p.get("targets") or {}) & {w["week"] for w in ws}:
+        out.append("Some weeks are bigger than I'd plan, because you set them yourself.")
     normal = [w for w in ws if not w["down"] and w["sessions"] and not (w["phase"] == "Taper")] or ws
     top, first = max(normal, key=lambda w: w["km"]), next((w for w in ws if w["sessions"]), ws[0])
     said, km = base.get("said_km"), base["km"]
@@ -832,11 +921,11 @@ def reasons(p, built, base):
         out.append(("You begin with walk breaks. " if (g.get("weeks_off") or 0) >= 4 else "") + "If the old spot hurts during a run or the next morning, stop, take two days off, and tell me. Then we repeat the last week that felt fine. If it comes back, see your physio or doctor.")
     if base["source"] == "data":
         if said and abs(said - km) > max(3, .15 * km):
-            out.append(f"You said about {said:g} km a week, and your runs show {km:g} km over the last 4 weeks. I start from {km:g}, because that's what your legs are used to. If they're ready for more, the plan gets there soon enough.")
+            out.append(f"You said about {said:g} km a week, and your runs show {km:g} km over the last 4 weeks. I start from {km:g} km, because that's what your legs are used to. If they're ready for more, the plan gets there soon enough.")
         elif g["kind"] == "comeback" or first.get("usual"):
             out.append(f"{'You usually run' if g['kind'] == 'recover' else 'Before the break you ran'} about {(first.get('usual') or {}).get('km', base['usual_km']):.0f} km a week. The first {'running ' if g['kind'] == 'recover' else ''}week is {first['km']:.0f} km, and it builds back from there.")
         else:
-            out.append(f"You ran about {km:g} km a week over the last 4 weeks, so that's where this starts.")
+            out.append(f"Your recent level is about {km:g} km a week, so that's where this starts." + (" The first week is lighter on purpose, because you've had three full weeks in a row." if first["down"] and base["since_down"] >= 3 else ""))
     elif g["kind"] == "comeback":
         out.append(f"You ran about {g.get('before_km') or km:g} km a week before the break. The first week is {first['km']:.0f} km. Fitness comes back faster than your tendons do, so the first weeks feel too easy on purpose.")
     elif g["kind"] != "recover":

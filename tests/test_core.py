@@ -8,7 +8,7 @@ from conftest import TODAY, make_world
 from mcp.server import MCPServer
 from starlette.testclient import TestClient
 
-from runharness import brain, calc, coros, demo, importer, plan, rules, start, views
+from runharness import brain, calc, coros, demo, feedback, importer, life, plan, rules, start, views
 from runharness.app import create
 from runharness.calc import add_days
 from runharness.coach import Coach
@@ -195,7 +195,7 @@ def test_the_start_asks_one_thing_at_a_time_and_only_what_is_missing():
     start.begin(c)
     start.step(c, {"say": "10K in September, 3 days a week, about 25 km a week"})
     asked = []
-    say = {"health": "None of these", "date": "2030-09-15", "level": "1 to 3 years", "aim": "Getting faster", "best": "5K in 26:30", "days": "Tue, Thu, Sun", "max_min": "1 hour", "extras": "I hate intervals"}
+    say = {"health": "None of these", "date": "2030-09-15", "level": "1 to 3 years", "aim": "Getting faster", "best": "5K in 26:30", "days": "Tue, Thu, Sun", "max_min": "1 hour", "extras": "I hate intervals", "block": "Motivation", "why": "My kids"}
     while (v := start.view(c))["screen"] == "question" and len(asked) < 15:
         asked.append(v["question"]["key"])
         start.step(c, {"answer": say[asked[-1]]})
@@ -374,7 +374,7 @@ def test_a_pain_stop_gives_one_ruling_and_one_card():
     until = c.s.get("pain_hold")["until"]
     late = next(s for s in c.coming(10) if s["kind"] == "long")
     c.s.put_session({**late, "date": add_days(until, 1)})
-    c._brain = lambda: demo.ScriptedBrain(say={"chat": {"intent": "change", "reply": "No, leave it.", "change": {"action": "rest", "session_id": late["id"], "to_date": None, "minutes": None, "why": "calf"}}})
+    c._brain = lambda: demo.ScriptedBrain(say={"chat": {"intent": "change", "reply": "No, leave it.", "change": {"action": "rest", "session_id": late["id"], "to_date": None, "minutes": None, "why": "calf", **dict.fromkeys(("kind", "km", "reps", "work_min", "rest_min"))}}})
     c.handle("the app still says a long run, do i do it or not")
     assert c.s.messages()[-1]["text"] == "No, leave it." and len(c.s.proposals("pending")) == 1
     facts, draft = c.review_facts(calc.monday(add_days(until, 1)), "")
@@ -387,7 +387,7 @@ def test_brand_new_user_sees_setup_and_no_invented_verdict():
     c = Coach(Store(":memory:"), hub=lambda: None, brain=lambda: None, today=lambda: "2030-05-17")
     t = views.today(c)
     assert t["mode"] == "new" and t["setup"] == {"brain": False, "runs": False}
-    assert views.plan_view(c)["new"] and not views.plan_view(c)["weeks"][0]["planned"] and views.log(c) == []
+    assert views.plan_view(c)["new"] and not views.plan_view(c)["weeks"][0]["planned"] and views.log(c)["runs"] == views.log(c)["weeks"] == []
     assert views.trends(c)["lead"] == "No data yet." and all(m["tone"] != "ok" for m in views.trends(c)["metrics"])
 
 
@@ -458,3 +458,123 @@ def test_an_easy_pace_alone_gives_a_careful_marathon_range():
     plain = 3600 * (42.2 / (3600 / thr)) ** 1.14
     r = planner.race_range(p, 42.2, 30, 0)
     assert r and r["low"] > plain
+
+
+def test_the_road_on_today_is_the_real_plan():
+    c = make_world()
+    season = c.s.get("season")
+    r = views.today(c)["road"]
+    assert len(r["hills"]) == len(season) and max(r["hills"]) == 1
+    assert season[r["now"]]["week"] == views.monday(TODAY)
+    c.s.set("season", season[:2])  # too short to draw
+    assert views.today(c)["road"] is None
+    c.s.set("season", [])
+    assert views.today(c)["road"] is None
+
+
+def test_diabetes_needs_a_doctor_before_a_plan_but_does_not_make_the_plan_smaller():
+    c = Coach(Store(":memory:"), brain=demo.ScriptedBrain, today=lambda: "2030-05-20")
+    start.begin(c)
+    start.step(c, {"say": "10K in September, I have type 2 diabetes"})
+    assert start.view(c)["screen"] == "clearance" and "why" not in c.s.get("start")["d"]
+    assert start.read("I want to start running because my kids are faster than me.", c.today)[1]["why"] == "my kids are faster than me"
+    start.step(c, {"cleared": True})
+    assert start.view(c)["screen"] == "question" and not c.s.get("start")["d"]["injury_prone"]
+
+
+def test_the_coach_knows_why_they_run_and_has_an_answer_for_what_gets_in_the_way():
+    c = make_world()
+    c.s.set("profile", {**c.s.get("profile"), "why": "My kids", "block": "Not enough time"})
+    seen, real = {}, c.think
+    c.think = lambda *a, **k: seen.update(a[3]) or real(*a, **k)
+    c.handle("Should I run in the morning or in the evening?")
+    assert seen["person"]["why_they_run"] == "My kids" and "short version" in seen["person"]["agreed_answer_to_that"]
+    assert views.today(c)["answer"] and all(life.if_then(x) for x in start.Q["block"][3][:-1]) and not life.if_then("Nothing really") and not life.if_then(None)
+
+
+def test_race_lessons_are_asked_once_and_reach_the_next_race_plan():
+    c = make_world()
+    fb = {"rpe": 8, "legs": "fine", "pain_free": True, "energy": "ok", "fueling": "gel"}
+    assert feedback.missing(fb, True, lambda n: False, raced=True) == "lessons" and feedback.missing(fb, True, lambda n: False) is None
+    run = c.s.runs()[-1]
+    c.s.put_feedback(run["id"], fb)
+    c.read_feedback("Started too fast, next time I hold back", {"kind": "after_run", "run_id": run["id"], "waiting": "lessons"})
+    seen, real = {}, c.think
+    c.think = lambda *a, **k: seen.update(a[3]) or real(*a, **k)
+    c.race_plan()
+    assert seen["lessons_from_earlier_races"][0]["said"].startswith("Started too fast")
+
+
+def test_pain_and_red_flags_count_wherever_they_are_written(web):
+    c, local, _, _ = web
+    run = c.s.runs()[-1]
+    c.s.put_feedback(run["id"], {"rpe": 8, "legs": "fine", "pain_free": True, "energy": "ok", "fueling": "gel"})
+    c.read_feedback("Started too fast, and I have a sharp pain in my shin now", {"kind": "after_run", "run_id": run["id"], "waiting": "lessons"})
+    assert c.s.feedback(run["id"])["lessons"] and c.s.feedback(run["id"]).get("niggles")
+    assert local.post("/api/settings", json={"profile": {"block": "Too little time"}}).status_code == 200 and not c.s.get("hold")
+    local.post("/api/settings", json={"profile": {"block": "I get chest pain when I run fast"}})
+    assert c.s.get("hold") and last(c)["meta"]["kind"] == "stop"
+    c.s.set("hold", None)  # cleared by a doctor: the old words don't stop them again
+    local.post("/api/settings", json={"profile": {"block": "I get chest pain when I run fast", "why": "My kids"}})
+    assert not c.s.get("hold")
+    local.post("/api/settings", json={"profile": {"block": "I get chest pain when I run fast, and a sprained ankle"}})
+    assert not c.s.get("hold")
+    local.post("/api/settings", json={"profile": {"block": "I get chest pain when I run fast. Fainted again yesterday"}})
+    assert c.s.get("hold")
+
+
+def test_diabetes_in_the_family_is_not_their_own():
+    clear = lambda x: start.read(x, "2030-05-20")[1].get("clear")
+    assert clear("I have type 2 diabetes and want to run a 10K") == "metabolic" and clear("I'm diabetic, 5K please") == "metabolic"
+    for x in ("My dad has diabetes and I want to stay healthy", "I run to prevent diabetes", "Running a 10K for Diabetes UK", "diabetes runs in my family, 10K"):
+        assert clear(x) is None, x
+    assert clear("I gave birth 5 weeks ago and I have diabetes") == "birth"
+    assert clear("I run with my wife and I have a heart condition") == "heart"
+
+
+def test_what_gets_in_the_way_is_kept_and_checked():
+    for said, kept in (("No time", "No time"), ("No motivation", "No motivation"), ("Nothing really", ""), ("Skip", "")):
+        c = Coach(Store(":memory:"), brain=demo.ScriptedBrain, today=lambda: "2030-05-20")
+        st = {**start.fresh(c), "screen": "question", "key": "block", "goal": {"kind": "general", "focus": "endurance"}}
+        assert not start.answer(c, st, "block", said, {}) and st["d"]["block"] == kept
+    for key, said, stop in (("block", "My diabetes", "metabolic"), ("why", "I had a heart attack last year and want to stay healthy", "heart"), ("extras", "I have a heart condition", "heart"), ("block", "I'm pregnant", "birth"),
+                            ("block", "We have a newborn", None), ("block", "My wife just had a baby", None), ("block", "My son is injured", None), ("why", "My kids", None),
+                            ("block", "Pregnancy", "birth"), ("block", "gave birth 6 weeks ago", "birth"), ("block", "Just gave birth", "birth"), ("block", "looking after the kids while I'm pregnant", "birth"),
+                            ("block", "My wife worries about my heart condition", "heart"), ("block", "my husband says I have angina", "heart"), ("why", "to avoid another heart attack", "heart")):
+        st["d"].pop("clear", None)
+        start.answer(c, st, key, said, {})
+        assert st["d"].get("clear") == stop, said
+    for said, young in (("I'm 17 stone and want to lose weight", False), ("I'm 10 hours a day at work", False), ("I'm 16 and at school", True), ("I'm 15", True), ("I'm 43", False),
+                        ("I'm 16 now", True), ("I'm 17 turning 18 soon", True), ("I'm 16 years of age", True), ("I'm 16 yrs old", True), ("I'm 15 kg overweight", False)):
+        st["d"].pop("age", None)
+        start.answer(c, st, "why", said, {})
+        assert (st["d"].get("age") == 17) == young, said
+    assert life.if_then("Shin pain when life gets busy").startswith("If something hurts") and "don't run" in life.if_then("I'm often sick")
+
+
+def test_somebody_cleared_after_an_injury_can_name_it():
+    c = Coach(Store(":memory:"), brain=demo.ScriptedBrain, today=lambda: "2030-05-20")
+    st = {**start.fresh(c), "screen": "question", "key": "extras", "goal": {"kind": "comeback", "cause": "injury"}}
+    st["d"]["cleared"] = c.today
+    start.answer(c, st, "extras", "Careful with my old stress fracture", {})
+    assert not st["d"].get("clear")
+    start.answer(c, st, "extras", "My foot still hurts, it was a stress fracture", {})
+    assert st["d"]["clear"] == "injury"
+
+
+def test_an_old_proposal_leaves_a_finished_run_alone():
+    c = make_world()
+    s = next(s for s in c.s.sessions(TODAY) if s["status"] == "planned")
+    c.s.put_session({**s, "status": "done"})
+    c.apply([{"date": s["date"], "before": s, "after": None}])
+    assert c.s.session(s["id"])["status"] == "done"
+
+
+def test_miles_reach_every_answer(web):
+    c, local, _, _ = web
+    km = local.get("/api/plan").json()["weeks"][0]["km"]
+    c.s.set("profile", {**c.s.get("profile"), "units": "mi"})
+    assert abs(local.get("/api/plan").json()["weeks"][0]["km"] - km * .621) < .2
+    assert views.miles("Reps were 4:40 / 4:38 / 4:36 per km") == "Reps were 7:31 / 7:27 / 7:24 per mile"
+    assert views.miles("34.0 → 39.5 km") == "21.1 → 24.5 mi" and views.miles("On 12 May 2026, 10 km") == "On 12 May 2026, 6.2 mi"
+    assert views.miles({"unit": "km", "value": 10, "series": [{"v": 10}]}) == {"unit": "mi", "value": 6.2, "series": [{"v": 6.2}]}

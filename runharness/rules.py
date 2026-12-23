@@ -131,6 +131,14 @@ URGENT = {"sharp": ("it is sharp", SHARP), "worsening": ("it got worse during th
           "stride": ("it changes your stride", STRIDE), "after_waking": ("it lasts over 30 min after waking", WAKING)}
 
 
+def added(new, old):
+    """The parts of a text that weren't in it before, so an entry a doctor has already cleared isn't read twice."""
+    parts = lambda x: re.findall(r"[^.,;!?\n]+[.,;!?\n]*", x or "")
+    norm = lambda x: x.strip(" .,;!?\n").lower()
+    seen = {norm(x) for x in parts(old)}
+    return "".join(x for x in parts(new) if norm(x) not in seen)
+
+
 def find_part(text):
     for name, pat in PARTS.items():
         if m := re.search(pat, text or "", re.I):
@@ -334,6 +342,21 @@ def base_week(km_by_week, week, lim):
     return last, "last week"
 
 
+# What to tell a runner who wants to go past a limit: what can go wrong, and what I'd do. It's their body and their call.
+# Medical stops, pain and easy-only days are not in here: those are never up for a vote.
+RISK = {"unready": "You'd probably stand at the start undertrained. The last part gets very hard, recovery takes longer, and getting injured on the way is more likely.",
+        "late": "New training won't make you fitter by then, but it can leave you tired or hurt on the day.",
+        "too_fast": "If you train and race at that pace, you'd probably slow down a lot in the last third, and the hard sessions would leave you more tired than fit.",
+        "week_km": "Big jumps in distance are a common way to get hurt. Tendons and bones need weeks longer than your lungs do.", "week_minutes": "Big jumps in time on your feet are a common way to get hurt. Tendons and bones need weeks longer than your lungs do.",
+        "week_back": "After time off, fitness comes back before your tendons do. That's when old problems return.", "both_up": "More distance and more hard running at once makes it hard to recover from either.",
+        "down_week": "Without a lighter week now and then, tiredness piles up until something gives.",
+        "long_spike": "One run that's much longer than your last ones is among the clearest warning signs for an injury.", "too_long": "Past three hours the damage grows faster than the benefit, and recovery takes days longer.",
+        "long_twice": "Two very long runs in a row leave no time to recover from the first.", "stacked": "Hard days back to back turn two good sessions into two poor ones, and the strain adds up.",
+        "before_long": "You'd start the long run on tired legs, and form slips when you're tired.", "too_many_hard": "More hard days than you can recover from makes you slower, not faster.",
+        "beginner_run": "Running without breaks before your legs are used to it is a common way to get sore shins or knees, and to lose heart. The walking breaks are what makes the running add up.",
+        "easy_time": "With too little easy running, tiredness builds up faster than fitness."}
+
+
 def back_top(history, week, usual_km):
     """The most km for a week on the way back after time off, or None once normal steps apply again.
 
@@ -381,7 +404,7 @@ def week_flags(week, sessions, history, lim, usual=None):
         up = ups[key] = pct_change(tot[key], base.get(key))
         if up is None:
             continue
-        line = f"{tot[key]:g} {unit} against {base[key]:g} {base_name}, {up:+.1f}%."
+        line = f"{tot[key]:g} {unit} against {base[key]:g}{' km' if key == 'km' else ''} {base_name}, {up:+.1f}%."
         if up > lim["week_up_max"]:
             out.append(flag(f"week_{key}", "block", f"Too big a jump in {'distance' if key == 'km' else 'time on feet'}", f"{line} The maximum is +{lim['week_up_max']:g}%."))
         elif up > lim["week_up_normal"]:
@@ -420,7 +443,7 @@ def history_flags(km_by_week, season, this_week, lim):
     rows = {r["week"]: r for r in season or [] if r["down"]}
     if missed := [k for k in keys if k in rows and (km_by_week.get(k) or 0) > rows[k]["km"] * 1.15]:
         out.append(flag("down_missed", "warn", "A planned lighter week wasn't lighter" if len(missed) == 1 else f"{len(missed)} planned lighter weeks weren't lighter",
-                        " ".join(f"Week of {label(k)}: {km_by_week[k]:g} km against {rows[k]['km']:g} planned." for k in missed)))
+                        " ".join(f"Week of {label(k)}: {km_by_week[k]:g} km against {rows[k]['km']:g} km planned." for k in missed)))
     return out
 
 

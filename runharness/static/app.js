@@ -25,7 +25,10 @@ const iso = (d = new Date()) => d.toLocaleDateString("sv"), shift = (d, n) => is
 const longDay = d => new Date(d + "T12:00").toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
 let unit = "";  // "km" or "mi": the server converts every distance, the page only names the unit
 let toastT;
-const toast = t => { $("#toast").textContent = t; $("#toast").classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => $("#toast").classList.remove("on"), 4200); };
+const toast = t => {
+  const d = document.querySelector("dialog[open]");  // behind an open sheet nobody would see or hear it
+  if (d) { let n = d.querySelector(".told"); if (!n) { n = h("p", {class: "hint told", role: "status"}); (d.box || d).append(n); } n.textContent = t; n.scrollIntoView({block: "nearest"}); return; }
+  $("#toast").textContent = t; $("#toast").classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => $("#toast").classList.remove("on"), 4200); };
 async function api(path, body, method) {
   const read = body === undefined && !method && /^(today|chat\?|plan|log|trends|settings|start|run\/|week\/)/.test(path);
   let r;
@@ -62,11 +65,26 @@ const ICONS = {
   leaf: "M5 19C5 10 10 5 20 5c0 10-5 14-12 13M5 19c2-5 5-8 9-9.500", moon: "M19 14.500A8 8 0 1 1 10 5a6.500 6.500 0 0 0 9 9.500z", pulse: "M3 12h4l2.500-6 4 12 2.500-6h5",
   heart: "M12 20s-7.500-4.600-7.500-10A4.300 4.300 0 0 1 12 7.200 4.300 4.300 0 0 1 19.500 10c0 5.400-7.500 10-7.500 10z", spark: "M12 4l1.800 5.200L19 11l-5.200 1.800L12 18l-1.800-5.200L5 11l5.200-1.800z",
   link: "M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1", person: "M15.500 8a3.500 3.500 0 1 1-7 0 3.500 3.500 0 0 1 7 0zM5 20c.6-4 3.400-6 7-6s6.400 2 7 6",
+  clock: "M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM12 7.500V12l3 2", hill: "M3 19l6.500-11 4 6.500 2-3L21 19z", sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600l1.400 1.400M17 17l1.400 1.400M5.600 18.400L7 17M17 7l1.400-1.400", target: "M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM15.500 12a3.500 3.500 0 1 1-7 0 3.500 3.500 0 0 1 7 0z",
   phone: "M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2", shield: "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z",
 };
 const icon = name => h("svg", {class: "i", viewBox: "0 0 24 24", "aria-hidden": "true"}, h("path", {d: ICONS[name]}));
 const KIND = k => ({long: "road", strength: "dumb", race: "flag", easy: "run", recovery: "run", runwalk: "run", strides: "run"}[k] || "bolt");
 const badge = (k, big) => h("span", {class: `badge k-${k}${big ? " l" : ""}`}, icon(KIND(k)));
+const mark = (size, cls) => h("img", {src: "/static/icon.svg", alt: "", width: size, height: size, class: "logo " + (cls || "")});
+const sign = (ic, c) => h("span", {class: "badge l sign", style: c && `--c:var(--${c})`}, icon(ic));  // one picture above a question or a warning
+// A calm drawing for pages that have nothing to show yet
+const scene = () => h("svg", {class: "scene", viewBox: "0 0 340 120", "aria-hidden": "true"}, h("circle", {class: "sun", cx: 262, cy: 38, r: 17}), h("path", {class: "far", d: "M0 84C50 50 92 52 136 76S236 46 340 72V120H0z"}), h("path", {class: "near", d: "M0 102C70 74 130 84 186 96S290 96 340 84V120H0z"}),
+  h("path", {class: "way", d: "M16 121C40 108 100 116 112 101S78 86 92 74"}), h("path", {class: "stem", d: "M92 74V50"}), h("path", {class: "pennant", d: "M92 50h17l-5 6 5 6H92z"}));
+// The plan as a road: a hill for every week, as high as that week is big, the runner where they are now, a flag at the end
+function road(r, flag) {
+  const W = 340, n = r.hills.length, x = i => 18 + (W - 40) * i / (n - 1), y = v => 82 - 46 * v, pt = r.hills.map((v, i) => [x(i), y(v)]), at = r.now ?? 0, end = pt[n - 1];
+  const curve = ps => ps.map(([a, b], i) => i ? `C${(ps[i - 1][0] + a) / 2} ${ps[i - 1][1]} ${(ps[i - 1][0] + a) / 2} ${b} ${a} ${b}` : `L${a} ${b}`).join(""), fill = (ps, from, to) => `M${from} 96${curve(ps).replace(/^L\S+ /, `L${from} `)}${to > ps.at(-1)[0] ? `L${to} ${ps.at(-1)[1]}` : ""}V96z`;
+  return h("svg", {class: "road", viewBox: `0 0 ${W} 98`, role: "img", "aria-label": `The road to your goal, ${r.now == null ? "not started yet" : `week ${at + 1} of ${n}`}. A higher hill is a bigger week.`},
+    h("path", {class: "ahead", d: fill(pt, 0, W)}), at > 0 && h("path", {class: "ran", d: fill(pt.slice(0, at + 1), 0, 0)}), h("path", {class: "edge", d: "M" + curve(pt).slice(1)}), at > 0 && h("path", {class: "edge on", d: "M" + curve(pt.slice(0, at + 1)).slice(1)}),
+    flag && [h("path", {class: "stem", d: `M${end[0]} ${end[1]}v-26`}), h("path", {class: "pennant", d: `M${end[0]} ${end[1] - 26}h17l-5 6 5 6h-17z`})],
+    h("circle", {class: "me-dot", cx: pt[at][0], cy: pt[at][1] - 12, r: 12}), h("g", {transform: `translate(${pt[at][0] - 8} ${pt[at][1] - 20}) scale(.667)`}, h("path", {class: "me-run", d: ICONS.run})));
+}
 const tone = (text, t) => h("span", {class: "tone " + t}, {ok: icon("check"), warn: icon("warn"), stop: icon("stop")}[t], text);
 const round = (name, label, href) => h("a", {class: "btn round", href, "aria-label": label}, icon(name));
 const head = (title, back) => h("div", {class: "top"}, back && round("back", "Back", back), h("h1", {}, title), !back && round("gear", "Settings", "#settings"));
@@ -138,58 +156,72 @@ async function today() {
   const rate = d.waiting && !calm && h("div", {class: "card"}, h("h3", {}, `Your ${d.waiting_title} is in`), p("s", "Rate it in one tap, or use the button above to tell me in a sentence."), rpeRow(n => doing("finish", {text: `RPE ${n}`})))
     || d.waiting && pain && h("div", {class: "card"}, h("h3", {}, `Your ${d.waiting_title} is in`), p("s", "How it felt still helps me, also while you rest."), h("div", {class: "btn-row"}, h("button", {onclick: doing("finish")}, "Tell me how it felt")));
   const sayTitle = d.link === "plan" ? "Your call" : stop ? "What happens now" : pain ? "While you rest" : "From your coach";
-  const say = d.note && (d.link || !rate) && h(d.link ? "a" : "div", {class: "card say", href: d.link && "#" + d.link}, h("h3", {}, sayTitle), p("", d.note), d.link && h("span", {class: "arrow"}, icon("arrow")));
+  const say = d.note && (d.link || !rate) && h(d.link ? "a" : "div", {class: "card say", href: d.link && "#" + d.link}, h("h3", {}, sayTitle === "From your coach" && mark(26), sayTitle), p("", d.note), d.link && h("span", {class: "arrow"}, icon("arrow")));
   const brief = g && s && s.feel, sub = brief ? d.sub.replace(s.intent, "").trim() : d.sub;  // purpose and feel get their own lines
   const rings = [["distance", ring({value: Math.round(ran), unit: u, frac: planned ? ran / planned : 0, from: "week1", to: "week2"}), "Week", planned > ran ? `of ${Math.round(planned)} ${u}` : "all done", " n", true],
     ["recovery", ring({value: r.score != null ? Math.round(r.score) : null, frac: (r.score || 0) / 100, from: "rec1", to: "rec2"}), "Recovery", r.label, "", r.score != null],
     ["sleep", ring({value: r.sleep_score ?? null, frac: (r.sleep_score || 0) / 100, from: "slp1", to: "slp2"}), "Sleep", r.sleep || "No data", " n", r.sleep || r.sleep_score != null]].filter(x => !g || x[5]);
   show(dateBar(d), cols([
-    h("div", {class: "decide"}, s && p("eyebrow", "Next session"), h("h1", {}, d.headline), sub && p("sub", sub), s && shape(s.profile)),
+    h("div", {class: "decide"}, s ? h("div", {class: "who"}, badge(s.kind), p("eyebrow", "Next session")) : calm && sign(stop ? "stop" : "leaf", stop ? "stop" : "rec2"), h("h1", {}, d.headline), sub && p("sub", sub), s && shape(s.profile)),
     brief && h("div", {class: "card brief"}, p("", s.note), s.steps.length > 1 && p("s n steps", stepLine(s)), p("s", s.feel), cueList(s)),
     stop && h("div", {class: "card"}, h("h3", {}, "Happening now, or getting worse?"), p("", "Call your local emergency number. Do the same if it comes back at rest.")),
     h("div", {style: "margin-top:20px"}, main), rate,
-    d.missed.length > 0 && h("div", {class: "quiet"}, p("s", `You missed ${d.missed.length > 1 ? d.missed.length + " runs in the last week" : lower(d.missed[0])}.`), h("button", {class: "plain", onclick: doing("missed")}, "Tell me why")),
+    d.missed.length > 0 && h("div", {class: "card"}, h("h3", {}, `You missed ${d.missed.length > 1 ? d.missed.length + " runs in the last week" : lower(d.missed[0])}.`), p("s", `That happens, and you don't have to catch up. ${d.answer || ""}`), d.said && p("s", `Why you run, in your words: “${d.said}”`), h("div", {class: "btn-row"}, h("button", {onclick: doing("missed")}, "Tell me what happened"))),
     d.next && nextUp(d.next, d.headline === d.next.title),
-    !calm && shown("rings") && rings.length > 1 && h("div", {class: "rings", style: rings.length < 3 && `grid-template-columns:repeat(${rings.length},1fr)`}, rings.map(([key, pic, name, word, n]) => h("a", {href: "#trends/" + key}, pic, h("div", {class: "name"}, name), h("div", {class: "word" + n}, word)))),
+    !calm && shown("rings") && rings.length > 1 && h("div", {class: "rings", style: rings.length < 3 && `grid-template-columns:repeat(${rings.length},1fr)`}, rings.map(([key, pic, name, word, n]) => h("a", {href: "#trends/" + key}, pic, h("div", {class: "name"}, icon(METRIC[key]), name), h("div", {class: "word" + n}, word)))),
     say,
     !calm && r.label === "Watch" && p("card s", r.words),
     d.easy_only && !stop && h("div", {class: "card"}, h("h3", {}, `Easy running only until ${nice(d.easy_only.until)}`), p("s", d.easy_only.why)),
     pain && !d.reassess && h("div", {class: "card row"}, h("span", {class: "badge", style: "--c:var(--rec2)"}, icon("leaf")), h("div", {class: "grow"}, h("h3", {}, d.rest.left ? `${d.rest.left} rest day${d.rest.left > 1 ? "s" : ""} to go` : "Last rest day"), p("s", `I'll ask about the ${d.rest.where} after ${d.rest.until}.`))),
     g && !calm && lifeRow(),
     !stop && h("a", {class: "ask", href: "#chat"}, icon("chat"), "Ask your coach anything")], [
-    g && !calm && shown("race") && goalCard(g),
+    g && !calm && shown("race") && goalCard(g, d.road),
     !calm && shown("week") && h("a", {class: "card", href: "#plan"}, h("div", {class: "row"}, h("h3", {}, "This week"), h("span", {class: "s n"}, planned > ran ? `${ran} of ${planned} ${u}` : `${ran} ${u}`)),
-      h("div", {class: "week7"}, w.days.map(x => { const s = x.items.filter(i => i.kind !== "strength")[0]; return h("div", {class: [s ? "k-" + s.kind : "", s ? {done: "d", planned: "p"}[s.status] || "" : "", x.today ? "t" : ""].join(" "), title: s ? `${s.title}, ${s.status}` : "Rest"}, h("b", {}, s && s.status === "done" && icon("check")), x.day); })),
-      p("xs", g && g.starts ? `Your first week starts on ${longDay(g.starts)}.` : "A tick is done and a circle is still to come." + (mins ? "" : " Pink is a hard day."))),
+      h("div", {class: "week7"}, w.days.map(x => { const s = x.items.filter(i => i.kind !== "strength")[0]; return h("div", {class: [s ? "k-" + s.kind : "", s ? {done: "d", planned: "p"}[s.status] || "" : "", x.today ? "t" : ""].join(" "), title: s ? `${s.title}, ${s.status}` : "Rest"}, h("b", {}, s && (s.status === "done" ? icon("check") : s.status === "planned" && icon(KIND(s.kind)))), x.day); })),
+      p("xs", g && g.starts ? `Your first week starts on ${longDay(g.starts)}.` : "A tick is done, a picture is still to come." + (mins ? "" : " Pink is a hard day."))),
     extra.length > 0 && h("div", {class: "tiles"}, extra.filter(m => shown("body") && ["hrv", "rhr"].includes(m.key) || shown("load") && ["fitness", "effort"].includes(m.key)).map(tile)),
-    !g && !calm && shown("race") && d.race && h("a", {class: "card row", href: "#plan/season"}, h("span", {class: "badge k-race"}, icon("flag")), h("div", {class: "grow"}, h("h3", {}, d.race.name), p("s", `${d.phase} phase`)), h("div", {class: "mid-n"}, d.race.days, h("small", {}, "days"))),
+    !g && !calm && shown("race") && d.race && h("a", {class: "card", href: "#plan/season"}, h("div", {class: "row"}, h("span", {class: "badge k-race"}, icon("flag")), h("div", {class: "grow"}, h("h3", {}, d.race.name), p("s", `${d.phase} phase`)), h("div", {class: "mid-n"}, d.race.days, h("small", {}, "days"))), d.road && road(d.road, true)),
     Object.entries(d.sync || {}).filter(([, v]) => !v.ok || v.note).map(([, v]) => p("card s", `${v.error || v.note}. Everything else still works.`)),
     !calm && h("div", {class: "group"}, fold("gear", "Edit this screen", p("s", "Show only what helps you. This is kept on this device."), Object.entries(HOME).map(([k, [label]]) => h("label", {class: "check"}, h("input", {type: "checkbox", checked: shown(k), onchange: e => { home[k] = e.target.checked; localStorage.home = JSON.stringify(home); route(); }}), g && k === "race" ? "Your goal" : label))))]));
 }
 
-const dateBar = d => h("div", {class: "top"}, h("div", {class: "when"}, d.date.split(" ")[0], h("b", {}, d.date.split(" ").slice(1).join(" "))), round("gear", "Settings", "#settings"));
+const dateBar = d => h("div", {class: "top"}, mark(40, "narrow"), h("div", {class: "when grow"}, d.date.split(" ")[0], h("b", {}, d.date.split(" ").slice(1).join(" "))), round("gear", "Settings", "#settings"));
 const lower = x => /^[A-Z][a-z]/.test(x) ? x[0].toLowerCase() + x.slice(1) : x;
 const clock = x => x.replace(/min(\d+)s/, "min $1 s");
 const stepLine = s => s.steps.map(y => y.reps ? `${y.reps} × ${y.rows.map(r => `${r.name} ${clock(r.time)}`).join(" / ")}` : `${y.name} ${clock(y.time)}`).join(" · ");
 const cueList = s => s.cues && s.cues.length > 0 && h("ul", {class: "cues"}, s.cues.map(x => h("li", {}, x)));
+async function welcome() {  // the very first screen: what this is, what it needs, and what stays private
+  const s = await api("settings"), found = s.brains.filter(b => b.ready), linked = !!(s.sync.intervals && s.sync.intervals.ok), local = found.filter(b => ["claude", "codex"].includes(b.kind)).map(b => b.label);
+  const item = (ic, a, b, on) => h("div", {class: "setup"}, h("span", {class: "badge", style: `--c:var(--${on ? "ok" : "blue"})`}, icon(on ? "check" : ic)), h("div", {class: "grow"}, h("h3", {}, a), p("s", b)));
+  sky("");
+  show(h("div", {class: "welcome"}, h("div", {class: "decide"}, scene(), mark(72), h("h1", {}, "A running coach that adapts to you."), p("sub", "RunHarness lives on your computer. Your AI does the talking, and the training rules keep it honest.")), cols([
+    title("What it does"), h("div", {class: "card"}, item("plan", "Builds your plan", "From a first run to a marathon, or just to stay fit. Already in training? It carries on from where you are."), item("chat", "Listens after every run", "Say how it went in one sentence. You get a clear answer, and the next session changes if it needs to."),
+      item("bolt", "Lets you decide", "Change any week or workout, by tapping or in chat. If something is risky, it says why, and you choose."), item("trends", "Shows how you're doing", "Your weeks, recovery and fitness, in plain words."))], [
+    title("What you need"), h("div", {class: "card"}, item("spark", "An AI", local.length ? `Found on this computer: ${local.join(" and ")}.` : found.length ? "Ready." : "Claude Code or Codex with your own subscription, an API key, or a local model. You can add it later.", found.length > 0),
+      item("link", "Intervals.icu, if you use it", linked ? "Connected." : "Free. It brings in your runs, and can send workouts to some watches. Without it, you add runs by hand or from a file.", linked), item("person", "To be 18 or older", "And healthy enough to run. It gives training advice, not medical advice.")),
+    title("What stays private"), h("div", {class: "card"}, p("s", "Your data is kept on this computer, with no account and no cloud of ours. When you ask for coaching, what's needed for the answer goes to the AI you chose. Keys are kept in your system's keychain."))]),
+    h("div", {class: "startbar"}, h("button", {class: "go big", onclick: () => { localStorage.welcomed = "1"; go("today"); if (location.hash === "#today") route(); }}, "Get started"))));
+}
 async function firstDay(d) {  // the first day opens with the question itself
+  if (!localStorage.welcomed && location.hash !== "#welcome") { history.replaceState(null, "", "#welcome"); document.body.dataset.page = "welcome"; return welcome(); }
   const st = await api("start"), going = st.screen !== "goal";
   show(dateBar(d), cols([h("div", {class: "decide"}, h("h1", {}, going ? "Your plan is waiting." : d.headline), p("sub", going ? "Carry on where you stopped. Your answers are still here." : d.sub)),
     h("div", {style: "margin-top:20px"}, going ? h("a", {class: "btn go big", href: "#start"}, "Carry on") : goalBox(st))], [
     h("div", {class: "card"}, h("h3", {}, "Two things that help"), p("s", "Both are optional, and both can wait."), [["spark", "Choose your AI", "It explains your plan and answers questions. Claude Code, Codex, an API key or a local model.", "#settings", d.setup.brain], ["link", "Connect Intervals.icu", "It brings in your runs, so I ask less.", "#settings/connections", d.setup.runs]]
-      .map(([i, a, b, href, done]) => h("a", {class: "setup", href}, h("span", {class: "badge", style: done ? "--c:var(--ok)" : ""}, icon(done ? "check" : i)), h("div", {class: "grow"}, h("h3", {}, a), p("s", done ? "Done" : b)), !done && icon("next"))))]));
+      .map(([i, a, b, href, done]) => h("a", {class: "setup", href}, h("span", {class: "badge", style: `--c:var(--${done ? "ok" : "blue"})`}, icon(done ? "check" : i)), h("div", {class: "grow"}, h("h3", {}, a), p("s", done ? "Done" : b)), !done && icon("next"))))]));
 }
-function goalCard(g) {  // the part of Today that fits the goal
+function goalCard(g, r) {  // the part of Today that fits the goal
   const week = g.week ? `Week ${g.week} of ${g.of}` : g.starts ? `${g.of} weeks` : g.days > 0 ? `${g.of}-week plan` : `All ${g.of} weeks are done`;
   if (g.show === "countdown") return h("a", {class: "card", href: "#plan/season"}, h("div", {class: "row"}, h("span", {class: "badge k-race"}, icon("flag")), h("div", {class: "grow"}, h("h3", {}, g.name || "Race day"), p("s", `${week} · ${g.phase} phase`)), h("div", {class: "mid-n"}, g.days, h("small", {}, g.days === 1 ? "day" : "days"))),
+    r && road(r, true),
     g.range && h("div", {class: "next"}, h("p", {class: "s"}, "Expected on race day: ", h("b", {class: "n"}, g.range)), p("xs", rangeText(g))));
   if (g.show === "consistency") return h("a", {class: "card", href: "#plan/season"}, h("h3", {}, g.streak > 1 ? `${g.streak} weeks in a row` : g.streak ? "One good week" : "Two runs make a week count"), p("s", g.line + "."),
     g.weeks.length > 0 && [h("div", {class: "dots", role: "img", "aria-label": g.weeks.map(w => `${w.now ? "This week" : "Week of " + nice(w.week)}: ${w.done} of ${w.plan} runs`).join("; ")}, g.weeks.map(w => h("div", {class: w.now ? "now" : ""}, h("span", {}, [...Array(w.plan)].map((_, i) => h("i", {class: i >= w.plan - w.done ? "on" : ""}))), w.now ? "Now" : nice(w.week)))), p("xs", "One column is a week. A filled dot is a run you did.")]);
-  return h("a", {class: "card", href: "#plan/season"}, h("div", {class: "row"}, h("h3", {}, week), h("span", {class: "s"}, g.phase)), stepBar(g.week || (g.starts ? 0 : g.of + 1), g.of), p("s", g.line + "."));
+  return h("a", {class: "card", href: "#plan/season"}, h("div", {class: "row"}, h("h3", {}, week), h("span", {class: "s"}, g.phase)), r ? road(r, true) : stepBar(g.week || (g.starts ? 0 : g.of + 1), g.of), p("s", g.line + "."));
 }
 const newGoal = async body => { await api("start", {restart: true}); await api("start", body); go("start"); };
 const nextUp = (n, bare) => h("div", {class: "card"}, !bare && [h("h3", {}, n.title), p("s", n.text)], h("div", {class: "choices", style: bare && "margin:0"}, n.options.map(o => h("button", {onclick: act(() => newGoal({pick: o.goal.kind, say: o.label}))}, o.label))));
-const lifeRow = () => h("div", {class: "group"}, fold("spark", "Need a change?", h("div", {class: "quick"}, [["I missed a run", doing("missed")], ["Not feeling 100%", doing("unwell")], ["Holiday or busy week", () => awaySheet()], ["Too easy", doing("too_easy")], ["Too hard", doing("too_hard")], ["Just one workout", workoutSheet]].map(([t, on]) => h("button", {onclick: on}, t)))));
+const lifeRow = () => h("div", {class: "group"}, fold("spark", "Need a change?", h("div", {class: "quick"}, [["plan", "I missed a run", doing("missed")], ["heart", "Not feeling 100%", doing("unwell")], ["sun", "Holiday or busy week", () => awaySheet()], ["leaf", "Too easy", doing("too_easy")], ["hill", "Too hard", doing("too_hard")], ["bolt", "Just one workout", workoutSheet]].map(([ic, t, on]) => h("button", {onclick: on}, icon(ic), t)))));
 
 // ---------- Sheets: small changes to a plan. Each one comes back as a before and after to approve
 function changeSheet(name, text, fields, what, body) {
@@ -209,16 +241,58 @@ function workoutSheet() {
   sheet("Just one workout", p("s", "For today, whatever the plan says. It never gets harder than your day allows."), choose("w-min", "Time you have", [20, 30, 45, 60].map(n => [n, n + " min"]), minutes, v => minutes = v), choose("w-legs", "Your legs", [["tired", "Tired"], ["ok", "OK"], ["fresh", "Fresh"]], state, v => state = v),
     h("button", {class: "go big", onclick: act(async () => { await api("do/workout", {minutes, state}); go("chat"); })}, "Give me a workout"));
 }
+// The coach's warning: what can go wrong, what I'd do, and the runner's own decision
+function riskSheet(a, better, anyway) {
+  const d = sheet(a.title, h("div", {class: "risk"}, h("div", {class: "warned"}, h("span", {class: "badge", style: "--c:var(--warn)"}, icon("warn")), p("", a.why)), p("s", h("b", {}, "What could go wrong: "), a.risk), a.advice && p("s", h("b", {}, "What I'd do: "), a.advice)),
+    h("div", {class: "stack"}, better && h("button", {class: "go big", onclick: act(better.on)}, better.label), h("button", {class: better ? "" : "card-btn", onclick: act(anyway)}, "Do it anyway"), h("button", {class: "plain", onclick: () => d.close()}, "Leave it as it is")));
+  return d;
+}
+// One change by the runner: done, or first the risk and then their call
+async function mine(what, body, more) {
+  const r = await api("do/" + what, {...body, ...more});
+  if (r.ask) { const b = r.ask.better; return riskSheet(r.ask, b && {label: b.label, on: () => mine(what, {...body, ...b})}, () => mine(what, body, {sure: true})); }
+  document.querySelector("dialog[open]")?.close(); toast(r.text); await route();
+}
+const numField = (label, id, value, after, props) => h("div", {}, h("label", {for: id}, label), h("div", {class: "unit"}, h("input", {id, type: "number", inputmode: "decimal", step: "any", min: 0, value: value ?? "", "data-was": String(value ?? ""), ...props}), h("span", {class: "s"}, after)));
+const numOf = id => { const v = parseFloat($("#" + id)?.value); return v > 0 ? v : null; };
+function weekSheet(w) {
+  const long = Math.max(0, ...w.days.flatMap(x => x.items).filter(s => s.kind === "long").map(s => s.km || 0));
+  sheet(`${w.title}: your numbers`, p("s", "Easy runs and the long run stretch or shrink to fit. Hard sessions stay as they are."), h("div", {class: "two"}, numField("Distance in total", "w-km", w.km, unit), numField("Longest run", "w-long", long || "", unit)),
+    h("button", {class: "go big", onclick: act(async () => { const km = numOf("w-km"), l = numOf("w-long"); if (!km) return toast("Type a distance first."); await mine("week_km", {week: w.week, km, ...(l && l !== long && {long: l})}); })}, "Change the week"));
+}
+const KINDS = [["easy", "Easy run"], ["long", "Long run"], ["recovery", "Recovery jog"], ["strides", "Easy with strides"], ["intervals", "Intervals"], ["sub_t", "Threshold"], ["tempo", "Tempo"], ["hills", "Hill repeats"], ["fartlek", "Fartlek"], ["tenk", "10K effort"], ["hm", "Half-marathon effort"], ["mp", "Marathon effort"], ["strength", "Strength"]];
+const REPS = {intervals: [5, 3, 2], sub_t: [3, 8, 2], tempo: [2, 12, 3], hills: [8, .75, 1.5], fartlek: [8, 1, 1.5], tenk: [4, 5, 2], hm: [3, 10, 3], mp: [2, 15, 3], runwalk: [8, 1, 1.5]};
+let starting = false;  // a plan for someone who starts running: run-walk comes first
+function editSheet(s, date, free) {  // s: a session to change, or a date to add one. free: days to choose from
+  let kind = s ? s.kind : starting ? "runwalk" : "easy", by = "minutes"; const box = h("div"), kinds = starting || s && s.kind === "runwalk" ? [["runwalk", "Run-walk"], ...KINDS] : KINDS;
+  const draw = () => {
+    if (kind === "strength") by = "minutes";
+    const now = s && s.kind === kind, r = REPS[kind] && (now && s.shape && s.shape.reps ? [s.shape.reps, s.shape.work_min, s.shape.rest_min] : REPS[kind]);
+    box.replaceChildren(...(r ? [h("div", {class: "two three"}, numField("Repeats", "e-reps", r[0], "×"), numField("Each one", "e-work", r[1], "min"), numField("Rest", "e-rest", r[2], "min")), p("xs", "A warm-up and a cool-down are added.")]
+      : [kind !== "strength" && choose("e-by", "Go by", [["minutes", "Time"], ["km", "Distance"]], by, v => { by = v; draw(); }), numField("How long", "e-size", now ? s[by] : by === "km" ? "" : 40, by === "km" ? unit : "min")]).filter(Boolean));
+  };
+  draw();
+  const body = () => ({...(s ? {id: s.id} : {date}), kind, ...(REPS[kind] ? {reps: numOf("e-reps"), work_min: numOf("e-work"), rest_min: numOf("e-rest") ?? 0} : {[by === "km" && kind !== "strength" ? "km" : "minutes"]: numOf("e-size")})});
+  sheet(s ? `Change ${lower(s.title)}` : free ? "Add a session" : `Add to ${longDay(date).split(" ")[0]}`, free && [h("label", {for: "e-day"}, "Day"), h("select", {id: "e-day", onchange: e => date = e.target.value}, free.map(x => h("option", {value: x.date}, longDay(x.date))))], h("label", {for: "e-kind"}, "Kind of session"), h("select", {id: "e-kind", onchange: e => { kind = e.target.value; draw(); }}, kinds.map(([k, t]) => h("option", {value: k, selected: k === kind}, t))), box,
+    h("div", {class: "stack"}, h("button", {class: "go big", onclick: act(() => mine("edit", body()))}, s ? "Save the change" : "Add it"), s && h("button", {class: "plain danger", onclick: act(() => mine("edit", {id: s.id, remove: true}))}, "Take it off the plan")));
+}
 const DIALS = {volume: ["Volume", ["Much less", "Less", "As planned", "More", "Much more"]], difficulty: ["Difficulty", ["Much easier", "Easier", "As planned", "Harder", "Much harder"]]};
 const dialSet = (now, turn) => h("div", {class: "dials"}, Object.entries(DIALS).map(([k, [name, words]]) => choose("dial-" + k, name, words.map((w, i) => [i - 2, w]), now[k] || 0, v => turn(k, v))));
+const PLAN_ICON = {"Weekly distance": "road", "Running days": "plan", "Volume and difficulty": "gear", "Race day": "flag", "Add a smaller race": "target", "Time on a normal day": "clock", "Likes, terrain and strength": "hill", "Holiday or busy week": "sun"};
 function planSheet(d) {  // everything about a plan that can change, one tap each
-  const race = d.goal.kind === "race", t = d.today;
-  const items = [["Running days", d.days.join(", "), () => { const x = dayPlan(d.days, d.long_day, d.goal.kind === "start"); changeSheet("Running days", "From next week.", x.el, "days", x.value); }],
-    ["Volume and difficulty", "More or less, easier or harder", () => { const now = {...d.dials}; changeSheet("Volume and difficulty", "I stay inside the safe limits, whatever you pick.", [dialSet(now, (k, v) => now[k] = v)], "dials", () => ({dials: now})); }],
+  const race = d.goal.kind === "race", t = d.today, flex = !["start", "recover"].includes(d.goal.kind), top = [d.season.filter(x => !x.race && x.week >= d.today), d.season.filter(x => !x.race)].find(x => x.length) || [], most = k => Math.round(Math.max(0, ...top.map(x => x[k] || 0))) || "";
+  const goPeak = async more => { const b = {km: numOf("p-km"), long: numOf("p-long")}, run = async m => { const r = await api("do/peak", {...b, ...m}); if (r.ask) return riskSheet(r.ask, {label: "Take the safe version", on: () => run({safe: true})}, () => run({sure: true})); const s = sheet("Before and after", proposal(r.proposal)); s.changed = true; }; await run(more); };
+  const items = [flex && ["Weekly distance", `Builds up to ${d.peak.km || most("km")} ${unit}, longest run ${d.peak.long || most("long_km")} ${unit}`, () => sheet("Weekly distance", p("s", "What the plan builds up to. I get you there step by step."), h("div", {class: "two"}, numField("Biggest week", "p-km", d.peak.km || most("km"), unit), numField("Longest run", "p-long", d.peak.long || most("long_km"), unit)), h("button", {class: "go big", onclick: act(() => goPeak())}, "Show me before and after"))],
+    ["Running days", d.days.join(", "), () => { const x = dayPlan(d.days, d.long_day, d.goal.kind === "start"); changeSheet("Running days", "From next week.", x.el, "days", x.value); }],
+    ["Volume and difficulty", "More or less, easier or harder", () => { const now = {...d.dials}; changeSheet("Volume and difficulty", "Small steps inside the safe limits. For an exact number, use Weekly distance.", [dialSet(now, (k, v) => now[k] = v)], "dials", () => ({dials: now})); }],
     race && ["Race day", d.race ? longDay(d.race.date) : "", () => changeSheet("Race day", "At least a week from now.", dateField("New date", "r-date", {min: shift(t, 7), value: d.race && d.race.date}), "race_date", () => ({date: val("r-date")}))],
     race && ["Add a smaller race", "On the way to the big one", () => { let km = 10; changeSheet("Add a smaller race", "At least 10 days before your main race. That week gets lighter.", [choose("t-km", "Distance", [[5, "5K"], [10, "10K"], [21.1, "Half"]], km, v => km = v), dateField("Day", "t-date", {min: shift(t, 3)}), h("label", {for: "t-name"}, "Name, if it has one"), h("input", {id: "t-name", maxlength: 60})], "tuneup", () => ({km, date: val("t-date"), name: val("t-name").trim()})); }],
+    d.goal.kind !== "recover" && ["Time on a normal day", d.max_min ? `${d.max_min} min` : "No limit", () => { let m = d.max_min; changeSheet("Time on a normal day", "One run a week can take longer.", [choose("p-min", "At most", [[30, "30 min"], [45, "45 min"], [60, "1 h"], [90, "1 h 30"], [null, "No limit"]], m, v => m = v)], "prefs", () => ({max_min: m})); }],
+    flex && ["Likes, terrain and strength", "What to leave out, and where you run", () => { const off = new Set(d.avoid), gym = new Set(d.strength_days); let land = d.terrain || "", lvl = d.level; const kinds = [["Intervals", ["intervals", "tenk"]], ["Threshold", ["sub_t"]], ["Tempo", ["tempo"]], ["Hills", ["hills"]], ["Fartlek", ["fartlek"]]];
+      changeSheet("Likes, terrain and strength", "", [h("label", {}, "Leave these out"), h("div", {class: "btn-row chips"}, kinds.map(([n, ks]) => h("button", {type: "button", class: ks.every(k => off.has(k)) ? "go" : "", "aria-pressed": String(ks.every(k => off.has(k))), onclick: e => { const on = !ks.every(k => off.has(k)); ks.forEach(k => on ? off.add(k) : off.delete(k)); e.currentTarget.classList.toggle("go", on); e.currentTarget.setAttribute("aria-pressed", on); }}, n))),
+        choose("p-land", "Mostly on", [["", "Mixed"], ["flat", "Flat"], ["trail", "Trail"], ["treadmill", "Treadmill"]], land, v => land = v), h("label", {}, "Strength days"), dayRow(gym), choose("p-lvl", "Running for", [["new", "Under a year"], ["regular", "1 to 3 years"], ["experienced", "Longer"]], lvl, v => lvl = v)], "prefs", () => ({avoid: [...off], terrain: land, strength_days: inWeek(gym), level: lvl})); }],
     ["Holiday or busy week", "No running, or easy only", awaySheet]].filter(Boolean);
-  sheet("Change my plan", h("div", {class: "choices"}, items.map(([a, b, on]) => h("button", {onclick: on}, h("span", {}, a, h("small", {}, b)), icon("next")))));
+  sheet("Change my plan", h("div", {class: "choices"}, items.map(([a, b, on]) => h("button", {onclick: on}, icon(PLAN_ICON[a]), h("span", {class: "grow"}, a, h("small", {}, b)), icon("next")))));
 }
 
 // ---------- Start: one question at a time, then the plan, before anything is saved
@@ -234,13 +308,13 @@ const start = async () => drawStart(await api("start"));
 const GOAL_ICON = {start: "run", race: "flag", general: "bolt", maintain: "leaf", comeback: "back", recover: "moon"};
 function goalBox(d) {
   const text = () => (view.querySelector(".saybox textarea").value || "").trim();
-  return [sayBox({placeholder: d.examples[0], "aria-label": "What you want from running, in your own words", value: typed || d.said || ""}, () => text() && tell({say: text()})),
+  return [sayBox({placeholder: d.examples[0], "aria-label": "What you want from running, in your own words", value: (Array.isArray(typed) ? "" : typed) || d.said || ""}, () => text() && tell({say: text()})),
     d.hint && h("p", {class: "hint", role: "status"}, d.hint),
     h("div", {class: "goals"}, d.goals.map(x => h("button", {class: "card", onclick: () => tell({pick: x.kind, ...(text() && {say: text()})})}, h("span", {class: "badge g-" + x.kind}, icon(GOAL_ICON[x.kind] || "run")), h("b", {}, x.label), h("span", {class: "xs"}, x.text)))),
     choose("units", "Distances in", [["km", "km"], ["mi", "miles"]], d.units, v => tell({units: v}, text()))];
 }
 function question(d) {
-  const q = d.question, reply = answer => tell({answer}), again = d.hint ? typed : "", named = {"aria-label": q.text};
+  const q = d.question, reply = answer => tell({answer}), again = d.hint && !Array.isArray(typed) ? typed : "", named = {"aria-label": q.text};
   const chips = q.chips.length > 0 && h("div", {class: "choices"}, q.chips.map(c => h("button", {onclick: () => reply(c)}, c)));
   const box = q.placeholder && sayBox({placeholder: q.placeholder, value: again, ...named}, v => v.trim() && reply(v.trim())), next = (on, text) => h("button", {class: "go big", onclick: on}, text || "Continue");
   if (q.ui === "number") { const word = d.units === "mi" ? "miles" : "km"; return [chips, sayBox({placeholder: q.placeholder || "Or a number", value: again.replace(/ (miles|km)$/, ""), ...named}, v => v.trim() && reply(/^\d+([.,]\d+)?$/.test(v.trim()) ? `${v.trim().replace(",", ".")} ${word}` : v.trim()), word)]; }
@@ -248,6 +322,12 @@ function question(d) {
     const t = iso(), past = q.key === "race_done", min = past ? shift(t, -60) : shift(t, 7), mid = q.month && q.month + "-15", sunday = mid && shift(mid, (7 - new Date(mid + "T12:00").getDay()) % 7);
     const i = h("input", {type: "date", min, max: past ? t : shift(t, 550), value: sunday >= min ? sunday : "", ...named, oninput: () => name()}), b = next(() => i.value && reply(i.value)), name = () => { b.disabled = !i.value; b.textContent = i.value ? `${longDay(i.value)} ${i.value.slice(0, 4)}` : "Pick a day"; };
     name(); return [i, b];
+  }
+  if (q.ui === "past") {
+    const rows = (d.hint && Array.isArray(typed) ? typed : q.past).map((x, i) => ({week: x.week, el: h("div", {class: "past"}, h("span", {}, i < q.past.length - 1 && h("small", {class: "xs"}, "Week of"), i < q.past.length - 1 ? nice(x.week) : "Last week"), [["km", "Distance"], ["long", "Longest run"]].map(([k, t]) => h("div", {class: "unit"}, h("input", {type: "number", inputmode: "decimal", step: "any", min: 0, "aria-label": `${t}, week of ${nice(x.week)}`, value: x[k] || "", "data-k": k}), h("span", {class: "s"}, d.units))))}));
+    const read = (r, k) => parseFloat(r.el.querySelector(`[data-k=${k}]`).value) || 0;
+    return [p("s quietly", q.linked ? "This is what I see in Intervals.icu." + (q.missing ? ` ${q.missing}, so add those yourself.` : "") : "No runs are connected yet, so type them in. "), !q.linked && h("a", {class: "btn plain quietly", href: "#settings/connections"}, "Or connect Intervals.icu first", icon("arrow")),
+      h("div", {class: "card pasts"}, h("div", {class: "past xs"}, h("span"), h("span", {}, "In total"), h("span", {}, "Longest run")), rows.map(r => r.el)), next(() => { const past = rows.map(r => ({week: r.week, km: read(r, "km"), long: read(r, "long")})); return tell({past}, past); })];
   }
   if (q.ui === "days") {
     if (q.long) { const x = dayPlan(q.days, null); return [x.el, next(() => tell(x.value()))]; }
@@ -265,32 +345,35 @@ function preview(d) {
     const sent = JSON.stringify(dials);
     try { const r = await api("start", {dials}); if (sent !== JSON.stringify(dials) || location.hash !== "#start") return; turning = false; drawStart(r); } catch (x) { turning = false; toast(x.message); }
   }, 350); };
-  const item = s => { const told = seen.has(s.title); seen.add(s.title); return h("div", {class: "tw" + (s.hard ? " hard" : "")}, h("div", {class: "row"}, h("b", {}, s.title), !mins && s.km > 0 && h("span", {class: "s n"}, `${s.km} ${unit}`)), !told && [s.purpose && p("s", s.purpose), s.feel && p("xs", s.feel)]); };
-  return [d.plan.note ? h("div", {class: "card"}, h("h3", {}, "From your coach"), p("", v.note)) : d.busy && !v.kept && h("div", {class: "card"}, p("think", "Your coach is looking it over.")), cols([
+  const item = s => { const told = seen.has(s.title); seen.add(s.title); return h("div", {class: "tw" + (s.hard ? " hard" : "")}, h("div", {class: "row k-" + s.kind}, icon(KIND(s.kind)), h("b", {class: "grow"}, s.title), !mins && s.km > 0 && h("span", {class: "s n"}, `${s.km} ${unit}`)), !told && [s.purpose && p("s", s.purpose), s.feel && p("xs", s.feel)]); };
+  return [d.plan.note ? h("div", {class: "card say"}, h("h3", {}, mark(26), "From your coach"), p("", v.note)) : d.busy && !v.kept && h("div", {class: "card"}, p("think", "Your coach is looking it over.")), cols([
     title("Why it looks like this"), h("div", {class: "card why"}, v.why.map(x => p("", x))),
+    v.answer && [title("When something gets in the way"), h("div", {class: "card"}, p("", v.answer))],
     title("A typical week", amount(v.typical, mins)), h("div", {class: "card typical"}, v.typical.days.map(x => h("div", {class: x.items.length ? "" : "rest"}, h("span", {class: "s"}, x.day), h("div", {}, x.items.length ? x.items.map(item) : "Rest"))))], [
     title(v.rolling ? "Four weeks at a time" : `${v.weeks.length} weeks`, `from ${v.starts}`), h("div", {class: "card m-distance"}, weekBars(v.weeks, mins),
       h("dl", {class: "stats duo"}, stat("Longest run", mins ? `${Math.round(v.longest.minutes)} min` : `${v.longest.km} ${unit}`, `in week ${v.longest.week}`), stat("Biggest week", amount(v.biggest, mins), `week ${v.biggest.week}`)), v.rolling && p("s", "Then I look at what you really ran, and plan the next four.")),
     v.range && h("div", {class: "card"}, p("s", "Expected on race day"), h("div", {class: "mid-n"}, v.range.text), p("s", rangeText(v.range))),
     v.before_after && v.before_after.length > 0 && h("div", {class: "card prop"}, h("h3", {}, "Before and after"), baRows(v.before_after)),
     v.kept && p("xs quietly", v.kept),
-    h("div", {class: "card"}, h("h3", {}, "Make it yours"), dialSet(dials, turn), h("p", {class: "hint", role: "status"}, d.hint || ""))]),
+    h("div", {class: "card"}, h("h3", {}, "Make it yours"), !mins && v.line.indexOf("Recover") !== 0 && [h("div", {class: "two"}, numField("Biggest week", "s-km", Math.round(v.peak.km), unit), numField("Longest run", "s-long", Math.round(v.peak.long_km), unit)), h("div", {class: "btn-row"}, h("button", {onclick: () => tell({peak: {km: numOf("s-km"), long: numOf("s-long")}})}, "Use my numbers"))], dialSet(dials, turn), h("p", {class: "hint", role: "status"}, d.hint || ""))]),
     h("div", {class: "startbar"}, h("button", {class: "go big", onclick: act(async () => { await api("start", {accept: true}); go("today"); })}, "Start this plan"))];
 }
+const ASK_ICON = {distance: "road", date: "plan", training: "run", health: "heart", can_run: "clock", level: "trends", aim: "target", best: "clock", focus: "target", cause: "back", cleared: "shield", weeks_off: "moon", max_min: "clock", days: "plan", km: "road", before_km: "road", past: "log", extras: "chat", strength_days: "dumb", race_done: "flag", block: "hill", why: "sun"};
 function drawStart(d) {
   if (d.screen === "stop") return go("today");
   clearTimeout(timer);
   const q = d.question, at = d.screen + (q ? q.key : ""), again = view.querySelector(".start")?.dataset.at === at, focus = again && document.activeElement.id, dial = () => view.querySelector(".dials"), y = again && dial()?.getBoundingClientRect().top;
   const leave = act(async () => { if (d.switch) await api("start", {cancel: true}); typed = ""; go(d.switch ? "plan" : "today"); }), back = h("button", {class: "round", "aria-label": "Back", onclick: () => tell({back: true})}, icon("back"));
   const head = (big, ...text) => h("div", {class: "decide"}, h("h1", {tabindex: -1}, big), ...text), c = d.clearance, n = d.declined;
-  const body = q ? [d.line && h("div", {class: "quiet"}, p("s", d.line), h("button", {class: "plain", onclick: () => tell({restart: true, keep: true})}, "Not right?")), head(q.text, q.help && p("sub", q.help)), h("p", {class: "hint", role: "status"}, d.hint || ""), question(d)]
-    : c ? [head(c.title), h("div", {class: "card"}, p("", c.text)), h("div", {class: "btn-row"}, c.can_continue && h("button", {class: "go", onclick: () => tell({cleared: true})}, "I've been cleared by a professional"), h("button", {class: "card-btn", onclick: () => tell({back: true})}, "Go back"))]
-    : n ? [head("I wouldn't do that.", p("sub", n.why)), n.better && h("div", {class: "card"}, p("s", "What I'd do instead"), h("h2", {}, n.better.label), p("", n.better.why), h("button", {class: "go big", onclick: () => tell({choose: "better"})}, "Let's do that")),
-        n.other && h("div", {class: "quiet other"}, h("div", {}, h("b", {}, n.other.label), p("s", n.other.why)), h("button", {class: "card-btn", onclick: () => tell({choose: "other"})}, "Choose this")), h("div", {class: "btn-row"}, h("button", {class: "plain", onclick: () => tell({back: true})}, "Back"))]
+  const body = q ? [d.line && h("div", {class: "quiet"}, p("s", d.line), h("button", {class: "plain", onclick: () => tell({restart: true, keep: true})}, "Not right?")), sign(ASK_ICON[q.key] || "chat", "blue"), head(q.text, q.help && p("sub", q.help)), h("p", {class: "hint", role: "status"}, d.hint || ""), question(d)]
+    : c ? [sign("shield", "warn"), head(c.title), h("div", {class: "card"}, p("", c.text)), h("div", {class: "btn-row"}, c.can_continue && h("button", {class: "go", onclick: () => tell({cleared: true})}, "I've been cleared by a professional"), h("button", {class: "card-btn", onclick: () => tell({back: true})}, "Go back"))]
+    : n ? [sign(n.can ? "warn" : "shield", "warn"), head(n.can ? "This one carries a risk." : "I wouldn't do that.", p("sub", n.why)), n.training && h("div", {class: "card"}, h("h3", {}, "Already training for it?"), p("s", "Tell me what you've been running, and I carry on from there."), h("div", {class: "btn-row"}, h("button", {class: "go", onclick: () => tell({choose: "training"})}, "Yes, count my training"))), n.risk && h("div", {class: "card"}, p("s", "What could go wrong"), p("", n.risk)), n.better && h("div", {class: "card"}, p("s", "What I'd do instead"), h("h2", {}, n.better.label), p("", n.better.why), h("button", {class: "go big", onclick: () => tell({choose: "better"})}, "Let's do that")),
+        n.other && h("div", {class: "quiet other"}, h("div", {}, h("b", {}, n.other.label), p("s", n.other.why)), h("button", {class: "card-btn", onclick: () => tell({choose: "other"})}, "Choose this")), h("div", {class: "btn-row"}, n.can && h("button", {class: "card-btn", onclick: () => { const s = sheet("Keep your goal anyway?", h("div", {class: "risk"}, p("", n.goal + "."), p("s", n.risk), p("s", "It's your body and your call. I'll still build it in steps your body can take, and you see the whole plan before you start.")), h("div", {class: "stack"}, h("button", {class: "go big", onclick: () => { s.close(); tell({choose: "anyway"}); }}, "Yes, keep my goal"), h("button", {onclick: () => s.close()}, "Let me think"))); }}, "Keep my goal anyway"), h("button", {class: "plain", onclick: () => tell({back: true})}, "Back"))]
     : d.plan ? [head(d.plan.line), preview(d)]
     : [head("What do you want from running?", p("sub", d.switch ? "Your history stays. You'll see before and after." : "Say it in your own words. A few short questions, and you get a plan with the reason for it.")), h("div", {style: "margin-top:20px"}, goalBox(d)), d.switch && h("div", {class: "btn-row"}, h("button", {class: "card-btn", onclick: leave}, "Cancel"))];
   sky(c && c.can_continue ? "watch" : "");
   show(h("div", {class: "start" + (d.plan ? "" : " one"), "data-at": at}, h("div", {class: "top"}, d.back ? back : h("span"), q ? h("div", {class: "grow"}, h("span", {class: "xs"}, `Question ${d.step[0]} of ${d.step[1]}`), stepBar(...d.step)) : null, h("button", {class: "round", "aria-label": d.switch ? "Cancel and keep my plan" : "Close", onclick: leave}, icon("close"))), body));
+  if (d.plan && d.plan.ask) { const a = d.plan.ask; let chosen = false; const s = riskSheet(a, {label: "Take the safe version", on: () => { chosen = true; s.close(); return tell({peak: a.safe.km && a.safe.long ? a.safe : {km: a.safe.km || a.km, long: a.safe.long || a.long}}); }}, () => { chosen = true; s.close(); return tell({peak: {km: a.km, long: a.long, sure: true}}); }); s.addEventListener("close", () => chosen || api("start", {peak: false})); }
   if (!again) { scrollTo(0, 0); view.querySelector("h1").focus({preventScroll: true}); }
   else { if (y != null && scrollY) scrollBy(0, dial().getBoundingClientRect().top - y); if (focus) document.getElementById(focus)?.focus({preventScroll: true}); }
   if (d.plan && (d.busy || !again && !d.plan.note && !d.plan.kept)) timer = setTimeout(watchStart, 1500);
@@ -298,7 +381,10 @@ function drawStart(d) {
 async function watchStart() {  // the coach may still be reading the plan. Nothing polls once it is done
   let d; try { d = await api("start"); } catch { timer = setTimeout(watchStart, 5000); return; }
   if (location.hash !== "#start") return;
-  if (d.busy || turning) timer = setTimeout(watchStart, 1500); else drawStart(d);
+  if (d.busy || turning) { timer = setTimeout(watchStart, 1500); return; }
+  const mine = ["s-km", "s-long"].map(i => document.getElementById(i)).filter(e => e && e.value !== e.dataset.was);
+  drawStart(d);  // always the plan that "Start this plan" would save. Numbers being typed are put back
+  for (const e of mine) { const n = document.getElementById(e.id); if (n) n.value = e.value; }
 }
 
 // ---------- Chat
@@ -325,7 +411,7 @@ async function poll() {
   let first = null;
   for (const m of d.messages) { const e = message(m, d); box.append(e); if (m.role === "coach") first = e; last = m.id; lastAsk = m; }
   if (last) box.querySelector(".hello")?.remove();
-  else if (!box.childNodes.length) box.append(h("div", {class: "hello"}, h("img", {src: "/static/icon.svg", alt: "", width: 72, height: 72}), h("h2", {}, "What's on your mind?"), p("", "Tell me about a run, ask a question, or start with one of these.")));
+  else if (!box.childNodes.length) box.append(h("div", {class: "hello"}, mark(72), h("h2", {}, "What's on your mind?"), p("", "Tell me about a run, ask a question, or start with one of these.")));
   if (d.busy) box.append(p("think", d.busy));
   quickRow(d);
   if (d.messages.length || d.busy) {  // go to the end, but never past the first line of the newest answer
@@ -383,12 +469,12 @@ function proposal(x) {
   const decide = what => act(async () => {
     const r = await api(`proposal/${x.id}/${what}`);
     const box = card.closest("dialog"); if (box) { box.changed = true; box.close(); }
-    if (location.hash === "#chat") { x.status = what === "approve" ? "approved" : "rejected"; card.replaceWith(proposal(x)); poll(); }
-    else { toast(what === "approve" ? "Approved." : "Okay, your plan stays as it was."); if (!box) await route(); }
+    if (location.hash === "#chat") { x.status = what !== "reject" ? "approved" : "rejected"; card.replaceWith(proposal(x)); poll(); }
+    else { toast(what !== "reject" ? "Done." : "Okay, your plan stays as it was."); if (!box) await route(); }
     if ((r.calendar_question || r.ask) && location.hash !== "#chat") go("chat");
   });
   const same = c => c.before && c.after && c.before.title === c.after.title && c.before.date === c.after.date;
-  const state = {approved: ["Approved", "ok"], rejected: ["You said no", ""], replaced: ["Replaced by a newer proposal", ""], blocked: ["Blocked by your limits", "bad"]}[x.status];
+  const state = {approved: ["Approved", "ok"], rejected: ["You said no", ""], replaced: ["Replaced by a newer proposal", ""], blocked: ["Goes past your limits", "bad"]}[x.status];
   card.append(...[h("h3", {}, x.title), x.summary && p("s n", minus(x.summary)), x.reason && p("s", minus(x.reason))].filter(Boolean));
   const days = x.changes.map(c => {
     const moved = c.after && c.before && c.after.date !== c.before.date;
@@ -400,8 +486,8 @@ function proposal(x) {
     if (!(x.rows || []).length) more.open = true;
   } else card.append(...days, ...baRows(x.rows));
   card.append(...(x.flags || []).filter(f => f.level !== "info" && x.kind !== "pain").map(flagLine));
-  if (x.status === "pending") card.append(h("div", {class: "btn-row even"}, h("button", {class: "go", onclick: decide("approve")}, "Approve"), h("button", {onclick: decide("reject")}, "Reject")));
-  else if (state) { card.append(p("tag " + state[1], state[0])); if (x.status === "blocked") card.append(h("button", {class: "plain", onclick: decide("reject")}, "Dismiss")); }
+  if (x.status === "pending") card.append(h("div", {class: "btn-row even"}, h("button", {class: x.risk ? "" : "go", onclick: decide("approve")}, x.risk ? "Do it anyway" : "Approve"), h("button", {onclick: decide("reject")}, x.risk ? "Leave my plan" : "Reject")));
+  else if (state) { card.append(p("tag " + state[1], state[0])); if (x.status === "blocked") card.append(h("div", {class: "btn-row"}, h("button", {onclick: decide("reject")}, "Leave my plan"), x.kind === "week" && h("button", {class: "plain", onclick: decide("anyway")}, "Do it anyway"))); }
   return card;
 }
 
@@ -429,7 +515,7 @@ function sessionCard(s, x, o) {  // o: {today, days, mins} for a plan where sess
   return h("details", {class: "card" + (s.off || s.status === "missed" ? " off" : ""), id: "day" + x.date, ...(free && dragging(s)), ...(o && dropping(x.date, o.today))}, h("summary", {}, h("div", {class: "sess"}, badge(s.kind), h("div", {}, h("b", {}, s.title), h("span", {class: "xs"}, [x.today ? "Today" : `${x.day.slice(0, 3)} ${x.num}`, s.hr_cap && !s.hard && `HR ${s.hr_cap} or lower`].filter(Boolean).join(" · "))), right), !s.off && shape(s.profile, true)),
     h("div", {class: "open"}, (s.note || s.intent) && p("s", s.note || s.intent), s.feel && p("s", s.feel), cueList(s), s.steps.map(y => y.reps ? h("div", {class: "reps"}, p("xs", `Repeat ${y.reps} times`), y.rows.map(step)) : step(y)),
       s.origin === "calendar" && p("xs", "From your calendar, not made by RunHarness."), s.sync_error && p("err-text", s.sync_error), s.run_id && h("a", {class: "btn plain", href: "#run/" + s.run_id}, "See the run", icon("arrow")),
-      free && h("div", {class: "btn-row"}, h("button", {onclick: () => moveSheet(s, o.days, o.today)}, "Move"))));
+      free && h("div", {class: "btn-row"}, h("button", {onclick: () => editSheet(s)}, "Change"), h("button", {onclick: () => moveSheet(s, o.days, o.today)}, "Move"))));
 }
 const later = (name, label) => h("div", {class: "btn-row"}, h("button", {onclick: act(async () => {
   const n = (await api("chat?after=0")).messages.at(-1)?.id || 0; await api("do/" + name); toast("Writing. This can take a minute.");
@@ -438,27 +524,29 @@ const later = (name, label) => h("div", {class: "btn-row"}, h("button", {onclick
 })}, label));
 async function plan(tab) {
   const d = await api("plan"), at = tab || "week"; skyOf(d.stop);
-  if (d.new) return show(head("Plan"), stopCard(d.stop), h("div", {class: "card"}, h("h3", {}, "Your plan starts with a few questions"), p("s", "Then you see the whole plan and the reason for it. Nothing counts until you start it."), h("div", {class: "btn-row"}, h("a", {class: "btn go", href: "#start"}, "Choose a goal"))), grid(d.proposals.map(proposal)));
+  if (d.new) return show(head("Plan"), stopCard(d.stop), h("div", {class: "card"}, scene(), h("h3", {}, "Your plan starts with a few questions"), p("s", "Then you see the whole plan and the reason for it. Nothing counts until you start it."), h("div", {class: "btn-row"}, h("a", {class: "btn go", href: "#start"}, "Choose a goal"))), grid(d.proposals.map(proposal)));
   const g = d.goal, mins = g && g.kind === "start", rolling = g && ["general", "maintain"].includes(g.kind), o = {today: d.today, mins};
+  starting = !!mins;
   const seg = h("nav", {class: "seg", "aria-label": "Plan"}, [["week", "This week"], ["next", "Next week"], ["season", rolling ? "Four weeks" : g && g.kind !== "race" ? "All weeks" : "Season"]].map(([k, t]) => h("a", {href: k === "week" ? "#plan" : "#plan/" + k, "aria-current": k === at && "page"}, t)));
   const w = d.weeks[at === "next" ? 1 : 0], soon = g && d.season.length && d.season[0].week > d.today && d.season[0].week, set = g ? w.km > 0 || !soon : w.planned, jump = x => e => { e.preventDefault(); const c = document.getElementById("day" + x.date); if (!c) return; c.open = true; c.scrollIntoView({block: "center", behavior: "smooth"}); };
+  const rests = w.days.filter(x => !x.items.length && x.date >= d.today);
   const week = () => [h("div", {class: "card"}, h("div", {class: "row"}, h("h3", {}, set ? "Planned" : soon ? `Starts on ${longDay(soon)}` : "Not planned yet"), (set || !g) && h("span", {class: "s n"}, mins ? w.time : `${w.km} ${unit} · ${w.time}`)),
-      h("div", {class: "strip", style: "margin-top:10px"}, w.days.map(x => { const s = x.items.find(i => i.kind !== "strength") || x.items[0]; return h("a", {href: location.hash, class: [x.today ? "t" : "", s && !s.off ? "k-" + s.kind : ""].join(" "), ...(s && canMove(s, d.today) ? dragging(s) : {draggable: "false"}), ...dropping(x.date, d.today), onclick: jump(x), "aria-label": `${x.day} ${x.num}, ${s ? s.title : "rest"}`}, h("span", {class: "narrow"}, x.day[0]), h("span", {class: "wide"}, x.day.slice(0, 3)), h("b", {}, x.num), h("i"),
+      h("div", {class: "strip", style: "margin-top:10px"}, w.days.map(x => { const s = x.items.find(i => i.kind !== "strength") || x.items[0]; return h("a", {href: location.hash, class: [x.today ? "t" : "", s && !s.off ? "k-" + s.kind : ""].join(" "), ...(s && canMove(s, d.today) ? dragging(s) : {draggable: "false"}), ...dropping(x.date, d.today), onclick: jump(x), "aria-label": `${x.day} ${x.num}, ${s ? s.title : "rest"}`}, h("span", {class: "narrow"}, x.day[0]), h("span", {class: "wide"}, x.day.slice(0, 3)), h("b", {}, x.num), s && !s.off ? icon(s.status === "done" ? "check" : KIND(s.kind)) : h("i"),
         h("span", {class: "wide what"}, s ? s.title : set ? "Rest" : "–"), s && s.km > 0 && !mins && h("span", {class: "wide"}, `${s.km} ${unit}`)); })),
-      g && w.days.some(x => x.items.some(s => canMove(s, d.today))) && h("p", {class: "xs wide hintline"}, "Drag a session to another day, or open it and choose Move.")),
+      g && w.days.some(x => x.items.some(s => canMove(s, d.today))) && h("p", {class: "xs wide hintline"}, "Drag a session to another day, or open it to change it."), !d.stop && h("div", {class: "btn-row"}, set && !mins && w.days.some(x => x.items.some(s => canMove(s, d.today))) && h("button", {onclick: () => weekSheet(w)}, "Change this week's distance"), rests.length > 0 && !(g && !set) && h("button", {class: "wide", onclick: () => editSheet(null, rests[0].date, rests)}, "Add a session"))),
     w.flags.length > 0 && h("div", {class: "flags"}, w.flags.map(flagLine)),
-    g && !set ? !d.stop && p("card s", at === "next" ? "Nothing is planned for this week yet." : "Until then, nothing is planned. Your first sessions are under Next week.") : grid(w.days.map(x => x.items.length ? x.items.map(s => sessionCard(s, x, {...o, days: w.days})) : h("div", {class: "restday", id: "day" + x.date}, h("span", {}, x.today ? "Today" : `${x.day} ${x.num}`), h("span", {}, set ? "Rest" : g ? "" : "Not planned yet")))),
+    g && !set ? !d.stop && p("card s", at === "next" ? "Nothing is planned for this week yet." : `${d.goal.trained ? "Until then, carry on the way you train now." : "Until then, nothing is planned."} Your first sessions are under Next week.`) : grid(w.days.map(x => x.items.length ? x.items.map(s => sessionCard(s, x, {...o, days: w.days})) : h("div", {class: "restday", id: "day" + x.date}, set && icon("moon"), h("span", {}, x.today ? "Today" : `${x.day} ${x.num}`), h("span", {}, set ? "Rest" : g ? "" : "Not planned yet"), x.date >= d.today && !d.stop && h("button", {class: "plain", "aria-label": `Add a session on ${x.day}`, onclick: () => editSheet(null, x.date)}, "Add")))),
     d.calendar === "on" && w.unsynced.length > 0 && h("div", {class: "card"}, p("s", `${w.unsynced.length} not on your calendar yet. ${w.unsynced[0]}`), h("div", {class: "btn-row"}, h("button", {onclick: act(async () => { const r = await api("do/push"); toast(r.problems[0] || "Written and checked."); route(); })}, "Try the calendar again"))),
     d.calendar === "ask" && p("card s", "Your calendar is connected, but I won't write to it until you allow it in Settings."),
     !d.stop && h("div", {style: "margin-top:20px"}, h("button", {class: "go big", onclick: doing("review")}, "Weekly review"))];
   const doc = (n, keys) => h("div", {class: "debrief"}, h("h3", {}, n.headline), Object.entries(keys).map(([k, t]) => n[k] && [p("xs", h("b", {}, t)), p("s", n[k])]));
   const tomorrow = new Date(Date.parse(d.today) + 864e5).toISOString().slice(0, 10), when = h("input", {type: "date", min: tomorrow, value: tomorrow, id: "testday"});
   const test = kind => act(async () => { const r = await api("do/test", {kind, date: when.value}); toast(r.status === "blocked" ? r.flags[0].evidence : "Proposed. Approve it at the top."); await route(); scrollTo(0, 0); });
-  const tools = () => [h("div", {class: "group"}, fold("flag", "Race plan", d.race_plan ? [doc(d.race_plan, {pacing: "Pacing", heart_rate: "Heart rate", fueling: "Fueling", kit: "Kit", morning: "Race morning", rough_patch: "The rough patch", unknowns: "Still unknown"}), h("table", {style: "margin-top:12px"}, Object.entries(d.race_plan.splits).map(([g, s]) => h("tr", {}, h("td", {}, "Goal " + g), h("td", {}, s.finish), h("td", {}, `${s.pace_per_km} per km`))))] : p("s", d.race ? "Pacing, heart rate, fueling and what to do when it gets hard." : "Add a race first."), d.race && later("race", d.race_plan ? "Write it again" : "Write my race plan")),
+  const tools = () => [h("div", {class: "group"}, fold("flag", "Race plan", d.race_plan ? [doc(d.race_plan, {pacing: "Pacing", heart_rate: "Heart rate", fueling: "Fueling", kit: "Kit", morning: "Race morning", rough_patch: "The rough patch", unknowns: "Still unknown"}), h("table", {style: "margin-top:12px"}, Object.entries(d.race_plan.splits).map(([g, s]) => h("tr", {}, h("td", {}, "Goal " + g), h("td", {}, s.finish), h("td", {}, `${s.pace_per_km} per ${unit === "mi" ? "mile" : "km"}`))))] : p("s", d.race ? "Pacing, heart rate, fueling and what to do when it gets hard." : "Add a race first."), d.race && later("race", d.race_plan ? "Write it again" : "Write my race plan")),
       fold("log", "Phase review", d.phase_review ? doc(d.phase_review, {worked: "What worked", didnt: "What didn't", niggles: "Niggles", goal: "The goal", next_phase: "Next phase"}) : p("s", "Best done at the end of a phase."), later("phase", "Review this phase")),
       fold("bolt", "Tests", p("s", "The easy-pace test checks that your easy cap is right. The 30-minute time trial finds your threshold. Each one replaces a hard session."), h("label", {for: "testday"}, "Day"), when, h("div", {class: "btn-row"}, h("button", {onclick: test("test_lt1")}, "Easy-pace test (LT1)"), h("button", {onclick: test("test_tt")}, "30-min time trial"))))];
   // Every week of a goal plan is one row. Its sessions load when it opens
-  const weekRow = (x, i) => { const box = h("div"); return h("details", {class: "fold wk", ontoggle: async e => { if (!e.currentTarget.open || box.childNodes.length) return; box.replaceChildren(p("s", "Loading")); try { const r = await api("week/" + x.week), list = r.days.flatMap(y => y.items.map(s => sessionCard(s, y, {...o, days: r.days}))); box.replaceChildren(...(list.length ? list : [p("s", x.off ? "No running this week." : "Nothing planned.")])); } catch (err) { box.replaceChildren(p("s", err.message)); } }},
+  const weekRow = (x, i) => { const box = h("div"); return h("details", {class: "fold wk", ontoggle: async e => { if (!e.currentTarget.open || box.childNodes.length) return; box.replaceChildren(p("s", "Loading")); try { const r = await api("week/" + x.week), list = r.days.flatMap(y => y.items.map(s => sessionCard(s, y, {...o, days: r.days}))); if (!mins && r.days.some(y => y.items.some(s => canMove(s, d.today)))) list.push(h("div", {class: "btn-row"}, h("button", {onclick: () => weekSheet(r)}, "Change this week's distance"))); box.replaceChildren(...(list.length ? list : [p("s", x.off ? "No running this week." : "Nothing planned.")])); } catch (err) { box.replaceChildren(p("s", err.message)); } }},
     h("summary", {}, h("span", {}, `Week ${i + 1}`, h("small", {}, [nice(x.week), x.now && "this week", x.race ? (mins ? "your 5K" : "race week") : x.off ? "off" : x.phase, x.down && !x.race && !x.off && "lighter"].filter(Boolean).join(" · "))), h("span", {class: "s n amount"}, x.off && !x.km ? "" : x.done != null && !mins ? `${x.done} of ${amount(x, mins)}` : amount(x, mins)), icon("next")), box); };
   const planOnly = mins || rolling || !d.season.some(x => x.done != null);  // nothing run yet: show the shape, not plan against actual
   const goalSeason = () => cols([h("div", {class: "card m-distance"}, h("h3", {}, rolling ? "The next four weeks" : mins ? "Your minutes, week by week" : "The road there"), planOnly ? weekBars(d.season, mins) : seasonChart(d.season), p("xs", rolling ? "Four weeks at a time. Then I look at what you really ran, and plan the next four." : planOnly ? (d.season.some(x => x.down) ? "Pale weeks are lighter on purpose." : "Tap a bar to read it.") : "Solid is what you ran, pale is still to come, and the line is the plan.")),
@@ -468,19 +556,20 @@ async function plan(tab) {
   const season = () => g ? goalSeason() : cols([d.race && h("div", {class: "card row"}, h("span", {class: "badge k-race"}, icon("flag")), h("div", {class: "grow"}, h("h3", {}, d.race.name), p("s", `${nice(d.race.date)} · ${d.phase} phase`)), h("div", {class: "mid-n"}, Math.round((Date.parse(d.race.date) - Date.parse(d.today)) / 864e5), h("small", {}, "days"))),
     d.season.length > 0 && h("div", {class: "card m-distance"}, h("h3", {}, "The road there"), seasonChart(d.season), p("xs", "Solid is what you ran, pale is still to come, and the line is the plan.")),
     d.season.length > 0 && h("div", {class: "group"}, fold("plan", "Week by week", h("table", {}, h("tr", {}, ["Week", "Phase", "Plan", "Long run", "Ran"].map(x => h("th", {}, x))), d.season.map(x => h("tr", {}, h("td", {}, nice(x.week)), h("td", {}, x.race ? "Race" : x.phase + (x.down ? ", light" : "")), h("td", {}, `${x.km} ${unit}`), h("td", {}, x.long_km ? `${x.long_km} ${unit}` : ""), h("td", {}, x.done != null ? `${x.done} ${unit}` : ""))))))], tools());
-  show(head("Plan"), g && h("div", {class: "card goal"}, h("h2", {}, g.line), !d.stop && h("div", {class: "btn-row"}, h("button", {onclick: () => planSheet(d)}, "Change my plan"), h("a", {class: "btn plain", href: "#start"}, "Change goal"))), !d.stop && d.next && nextUp(d.next), seg, stopCard(d.stop), grid(d.proposals.map(proposal)), at === "season" ? season() : week());
+  show(head("Plan"), g && h("div", {class: "card goal"}, h("div", {class: "row"}, h("span", {class: "badge g-" + g.kind}, icon(GOAL_ICON[g.kind] || "run")), h("h2", {class: "grow"}, g.line)), !d.stop && h("div", {class: "btn-row"}, h("button", {onclick: () => planSheet(d)}, "Change my plan"), h("a", {class: "btn plain", href: "#start"}, "Change goal"))), !d.stop && d.next && nextUp(d.next), seg, stopCard(d.stop), grid(d.proposals.map(proposal)), at === "season" ? season() : week());
 }
 
 // ---------- Charts: one series each, tap or hover to read a value
 function chartBox(caption, svg) { return h("figure", {}, caption, svg); }
-function bars(rows, {value, target, cls, label, read, band, H = 160, max, first, every}) {
-  const W = 340, top = 8, base = H - 20, hi = max ?? Math.max(1, ...rows.map(r => Math.max(value(r) || 0, target ? target(r) || 0 : 0))) * 1.05, bw = W / rows.length, y = v => base - (base - top) * v / hi;
+function bars(rows, {value, target, cls, label, read, band, H = 160, max, first, every, tops, W = 340}) {
+  const top = tops ? 20 : 8, base = H - 20, hi = max ?? Math.max(1, ...rows.map(r => Math.max(value(r) || 0, target ? target(r) || 0 : 0))) * 1.05, bw = W / rows.length, y = v => base - (base - top) * v / hi;
   const cap = h("figcaption", {}, read(rows.findLast(r => r.now) || rows.at(first ? 0 : -1))), svg = h("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": rows.map(read).join("; ")}, band && h("rect", {class: "band", x: 0, width: W, y: y(band[1]), height: y(band[0]) - y(band[1])}), h("line", {class: "grid", x1: 0, x2: W, y1: base, y2: base}));
   every ??= Math.ceil(rows.length / 6);
   rows.forEach((r, i) => { const x = i * bw, w = Math.min(26, bw - 3), v = value(r) || 0;
     if (v) svg.append(h("rect", {class: "bar " + (cls ? cls(r) : ""), x: x + (bw - w) / 2, y: y(v), width: w, height: Math.max(1, base - y(v)), rx: Math.min(6, w / 2)}));
     if (target && target(r)) svg.append(h("line", {class: "mark", x1: x + (bw - w) / 2 - 1, x2: x + (bw + w) / 2 + 1, y1: y(target(r)), y2: y(target(r))}));
     if (label && i % every === 0 && label(r)) svg.append(h("text", {x: Math.min(W - 20, Math.max(20, x + bw / 2)), y: H - 5, "text-anchor": "middle"}, label(r)));
+    if (tops && v && (r.now || v === Math.max(...rows.map(q => value(q) || 0)))) svg.append(h("text", {class: "top-n", x: x + bw / 2, y: y(v) - 5, "text-anchor": "middle"}, tops(v)));
     svg.append(h("rect", {x, y: 0, width: bw, height: H, fill: "transparent", onpointerenter: () => cap.textContent = read(r), onclick: () => cap.textContent = read(r)})); });
   return chartBox(cap, svg);
 }
@@ -498,28 +587,41 @@ function line(pts, {read, cap: limit, limitText, band, scale, H = 160, start, en
 }
 // The weekly shape of a plan: lighter weeks lighter, the race week marked, nothing else on the axis
 const weekBars = (ws, mins) => bars(ws, {value: w => mins ? w.minutes : w.km, cls: w => w.race ? "race" : w.down || w.off ? "down" : "", every: 1, first: true, H: 120, label: w => w === ws[0] ? "Week 1" : w.race ? (mins ? "5K" : "Race") : "",
-  read: w => `Week ${ws.indexOf(w) + 1}: ${w.off ? "off" : amount(w, mins)}${w.long_min && !w.race && !w.off ? `, longest run ${mins ? w.long_min + " min" : `${w.long_km} ${unit}`}` : ""}${w.race ? (mins ? ", with your 5K" : ", race included") : w.down ? ", a lighter week" : ""}`});
+  read: w => `Week ${ws.indexOf(w) + 1}: ${w.off ? "off" : w.race && !w.km ? "" : amount(w, mins)}${w.long_min && !w.race && !w.off ? `, longest run ${mins ? w.long_min + " min" : `${w.long_km} ${unit}`}` : ""}${w.race ? (mins ? ", with your 5K" : w.km ? ", plus the race" : "the race") : w.down ? ", a lighter week" : ""}`});
 const amount = (w, mins) => mins ? `${Math.round(w.minutes)} min` : `${Math.round(w.km)} ${unit}`;
 const seasonChart = s => bars(s, {value: r => r.done != null && !r.now ? r.done : r.km, target: r => r.done != null ? r.km : null, cls: r => r.done != null ? (r.now ? "now" : "") : "down", label: r => nice(r.week), read: r => `${r.now ? "This week" : "Week of " + nice(r.week)}: ${r.done != null ? `${r.done} ${unit} run, ` : ""}${r.km} ${unit} in the season plan${r.down ? ", lighter week" : r.race ? ", race week" : ""}`, H: 150});
 
 // ---------- Log
+const LOGS = {km: ["Distance", w => w.km, v => `${v} ${unit}`], minutes: ["Time", w => w.minutes, hm], long_km: ["Longest run", w => w.long_km, v => `${v} ${unit}`], runs: ["Runs", w => w.runs, v => `${v} run${v === 1 ? "" : "s"}`]};
+function mileage(ws, mins) {  // every week at a glance, before the list of runs
+  const box = h("div"), key = () => LOGS[localStorage.logBy] ? localStorage.logBy : mins ? "minutes" : "km", full = ws.filter(w => !w.now).slice(-4);
+  const draw = () => { const [name, get, text] = LOGS[key()], avg = full.length && full.reduce((a, w) => a + get(w), 0) / full.length, now = ws.at(-1), r1 = v => key() === "minutes" ? Math.round(v) : Math.round(v * 10) / 10;
+    box.replaceChildren(h("dl", {class: "stats"}, stat("This week", text(r1(get(now)))), full.length > 0 && stat(`${full.length}-week average`, text(r1(avg))), stat("Biggest", text(r1(Math.max(...ws.map(get)))))),
+      ws.length < 2 ? "" : bars(ws, {value: get, cls: w => w.now ? "now" : "", tops: v => key() === "minutes" ? hm(v) : String(Math.round(v)), label: w => w.now ? "Now" : nice(w.week), H: 170, W: innerWidth < 900 ? 340 : 1000, read: w => `${w.now ? "This week so far" : "Week of " + nice(w.week)}: ${text(r1(get(w)))}${key() === "km" && w.runs ? ` in ${w.runs} run${w.runs === 1 ? "" : "s"}` : ""}${w.typed ? ", as you told me" : ""}`})); };
+  draw();
+  return h("div", {class: "card m-distance mileage"}, h("h3", {}, "Week by week"), choose("log-by", "Show", Object.entries(LOGS).filter(([k]) => !mins || !/km/.test(k)).map(([k, [n]]) => [k, n]), key(), k => { localStorage.logBy = k; draw(); }), box);
+}
 async function log() {
-  const d = await api("log"), up = h("input", {type: "file", accept: ".fit,.tcx,.gpx,.csv", id: "file", onchange: act(async e => { const f = e.target.files[0]; if (!f) return; toast(await upload(f, "run")); route(); })});
+  const all = await api("log"), d = all.runs, up = h("input", {type: "file", accept: ".fit,.tcx,.gpx,.csv", id: "file", onchange: act(async e => { const f = e.target.files[0]; if (!f) return; toast(await upload(f, "run")); route(); })});
   sky("");
   const weeks = [...new Set(d.map(r => r.week))], prior = d[0] && new Date(Date.parse(d[0].this_week) - 6048e5).toISOString().slice(0, 10);
   const entry = r => h("a", {class: "card entry", href: "#run/" + r.id}, badge(r.kind), h("div", {}, h("b", {}, r.headline || r.title), h("span", {class: "xs"}, [r.day.split(" ").slice(0, 2).join(" "), r.headline ? r.title : "Tap to add how it felt", r.km && !/\d.?(km|mi)\b/.test(r.title) && `${r.km} ${unit}`].filter(Boolean).join(" · ")), r.pain.length > 0 && tone(r.pain.join(", "), "warn")), r.rpe && h("span", {class: "score " + effort(r.rpe), title: "Effort, 1 to 10", "aria-label": `Effort ${r.rpe} of 10`}, r.rpe));
-  show(head("Log"), !d.length && p("card s", "No runs yet. They appear here after your first one."),
-    weeks.map(w => { const rs = d.filter(r => r.week === w); return [title(w === rs[0].this_week ? "This week" : w === prior ? "Last week" : "Week of " + nice(w), `${Math.round(rs.reduce((a, r) => a + (r.km || 0), 0) * 10) / 10} ${unit}`), grid(rs.map(entry))]; }),
+  show(head("Log"), !d.length && h("div", {class: "card"}, scene(), p("s", "No runs yet. They appear here after your first one.")), all.weeks.length > 0 && mileage(all.weeks, all.minutes),
+    weeks.map(w => { const rs = d.filter(r => r.week === w), sum = all.weeks.find(x => x.week === w); return [title(w === rs[0].this_week ? "This week" : w === prior ? "Last week" : "Week of " + nice(w), `${sum ? sum.km : Math.round(rs.reduce((a, r) => a + (r.km || 0), 0) * 10) / 10} ${unit}`), grid(rs.map(entry))]; }),
     h("div", {class: "group", style: "margin-top:24px"}, fold("down", "Add a run from a file", p("s", "FIT, TCX, GPX or CSV. A run that is already here is kept once."), h("label", {for: "file"}, "File"), up)));
 }
 async function upload(f, kind, name) {
   const r = await fetch(`/api/upload?kind=${kind}&name=${encodeURIComponent(f.name)}${name ? "&title=" + encodeURIComponent(name) : ""}`, {method: "POST", headers: {"x-runharness": "1", "content-type": "application/octet-stream"}, body: f}), d = await r.json();
   if (!r.ok) throw new Error(d.error); return d.text;
 }
+function versus(r) {  // the plan and the run as two bars on one scale
+  const a = r.planned.km, b = r.km, text = `Planned: ${r.planned.title}${a ? `, ${a} ${unit}` : ""}.`; if (!a || !b) return p("xs planned", text);
+  return h("div", {class: "vs"}, [["Planned", a, ""], ["You ran", b, "on"]].map(([t, v, c]) => h("div", {}, h("span", {class: "s"}, t), h("i", {class: c, style: `width:${100 * v / Math.max(a, b)}%`}), h("b", {class: "n"}, `${v} ${unit}`))), p("xs", text));
+}
 async function run(id) {
   const r = await api("run/" + id), f = r.feedback || {}; sky(r.debrief && r.debrief.stop ? "stop" : "");
   show(h("div", {class: "top"}, round("back", "All runs", "#log")), h("div", {class: `hero k-${r.kind}`}, badge(r.kind, true), h("h1", {}, r.title), p("s", r.day)), cols([
-    h("div", {class: "card"}, h("dl", {class: "stats"}, stat("Distance", r.km, unit), stat("Time", r.time), stat("Pace", r.pace, "/km"), stat("Average HR", r.avg_hr), stat("Effort", f.rpe, "of 10"), stat("Session load", r.load)), r.planned && p("xs", h("span", {style: "display:block;margin-top:14px"}, `Planned: ${r.planned.title}, ${r.planned.km} ${unit}.`))),
+    h("div", {class: "card"}, h("dl", {class: "stats"}, stat("Distance", r.km, unit), stat("Time", r.time), stat("Pace", r.pace, "/" + unit), stat("Average HR", r.avg_hr), stat("Effort", f.rpe, "of 10"), stat("Session load", r.load)), r.planned && versus(r)),
     r.debrief ? h("div", {class: "card"}, debrief(r.debrief, null)) : h("div", {class: "card"}, h("h3", {}, "No debrief yet"), p("s", "Tell me how it felt, and I'll look at it with you."), h("div", {class: "btn-row"}, h("button", {class: "go", onclick: doing("finish", {run_id: id})}, "Tell me how it felt"))),
     r.debrief && r.debrief.proposal && proposal({...r.debrief.proposal, reason: ""}),
     (f.words || []).length > 0 && [title("What you said"), h("blockquote", {class: "card"}, f.words.join("\n"))]], [
@@ -540,20 +642,20 @@ function spark(m) {
 }
 const number = (m, cls) => h("div", {class: cls}, m.value ?? "–", m.value != null && m.unit && h("small", {}, m.unit));
 const tile = m => h("a", {class: "card m-" + m.key, href: "#trends/" + m.key}, h("div", {class: "name"}, icon(METRIC[m.key]), m.name), number(m, "mid-n"), tone(m.status, m.tone), spark(m));
+// Everything on one page: each number is a row, and its chart opens right under it. Nothing sends you away and back
+function metricRow(m, open) {
+  const read = x => `${m.bars ? (x.now ? "This week so far" : "Week of " + nice(x.date)) : nice(x.date)}: ${x.v == null ? "no data" : fmt(m, x.v)}${x.target ? `, plan ${x.target} ${unit}` : ""}`;
+  const chart = () => m.bars ? bars(m.series, {value: x => x.v, target: m.key === "distance" ? x => x.target : null, cls: x => x.now ? "now" : "", label: x => nice(x.date), read, band: m.band, max: m.scale && m.scale[1]}) : line(m.series, {read, band: m.band, scale: m.scale, start: nice(m.series[0].date), end: "today"});
+  const box = h("div"), fill = () => box.childNodes.length || box.append(m.range && p("s", minus(m.range)), chart(), ...[m.band && p("xs", m.shade), p("s means", m.means), h("details", {class: "how"}, h("summary", {}, "How it's worked out"), p("s", m.how))].filter(Boolean));
+  if (open) fill();
+  return h("details", {class: `fold metric m-${m.key}`, id: "m-" + m.key, open, ontoggle: e => e.currentTarget.open && fill()}, h("summary", {}, icon(METRIC[m.key]), h("span", {}, m.name, h("small", {class: m.tone === "warn" || m.tone === "stop" ? "watch" : ""}, m.status)), spark(m), h("b", {class: "n"}, m.value ?? "–", m.value != null && m.unit && h("small", {}, " " + m.unit)), icon("next")), box);
+}
 async function trends(key) {
-  const d = await api("trends"), m = d.metrics.find(x => x.key === key); skyOf(d.stop);
-  if (!m) return show(head("Trends"), d.stop ? stopCard(d.stop) : h("div", {class: "card"}, h("h3", {}, d.flags.length ? (d.flags.length > 1 ? `${d.flags.length} things to watch` : "One thing to watch") : d.lead), d.flags.length ? h("div", {class: "flags"}, d.flags.map(flagLine)) : p("s", d.lead.startsWith("No data") ? "Connect Intervals.icu in Settings, and your runs and nights appear here." : "Sleep, heart and training all look normal for you.")),
-    ["Body", "Training"].map(g => [title(g), h("div", {class: "tiles"}, d.metrics.filter(x => x.group === g).map(tile))]),
-    d.tests.length > 0 && [title("Tests"), h("div", {class: "card"}, d.tests.map(t => p("s", `${nice(t.date)}: ${t.ok ? (t.kind === "test_tt" ? `threshold HR ${t.lthr}, ${t.threshold_pace} per km` : `${t.drift_pct}% drift at HR ${t.hr}`) : t.why}`)))]);
-  const read = x => `${m.bars ? (x.now ? "This week so far" : "Week of " + nice(x.date)) : nice(x.date)}: ${x.v == null ? "no data" : fmt(m, x.v)}${x.target ? `, season plan ${x.target} ${unit}` : ""}`;
-  const chart = m.bars ? bars(m.series, {value: x => x.v, target: m.key === "distance" ? x => x.target : null, cls: x => x.now ? "now" : "", label: x => nice(x.date), read, band: m.band, max: m.scale && m.scale[1]}) : line(m.series, {read, band: m.band, scale: m.scale, start: nice(m.series[0].date), end: "today"});
-  show(head(m.name, "#trends"), h("nav", {class: "pills", "aria-label": "Metrics"}, d.metrics.map(x => h("a", {class: "btn", href: "#trends/" + x.key, "aria-current": x === m && "page"}, x.name))), stopCard(d.stop), cols([
-    m.key === "recovery" && ring({value: m.value, unit: m.value != null && "of 100", frac: (m.value || 0) / 100, from: "rec1", to: "rec2", big: true}),
-    h("div", {class: "card m-" + m.key}, h("div", {class: "row", style: "align-items:flex-end"}, m.key === "recovery" ? h("h3", {}, "Last 6 weeks") : number(m, "big-n"), tone(m.status, m.tone)), p("s", h("span", {style: "display:block;margin:6px 0 12px"}, minus(m.range))), chart, m.band && p("xs", m.shade))], [
-    h("div", {class: "card"}, h("h3", {}, "What it means"), p("s", m.means)),
-    m.key === "recovery" && h("div", {class: "tiles"}, d.metrics.filter(x => ["hrv", "rhr"].includes(x.key)).map(tile)),
-    h("div", {class: "group"}, fold("spark", "How it's worked out", p("s", m.how)))]));
-  view.querySelector(".pills [aria-current]")?.scrollIntoView({inline: "center", block: "nearest"});
+  const d = await api("trends"), group = g => { const ms = d.metrics.filter(x => x.group === g), one = ms.find(m => m.key === key) ? key : ms[0] && ms[0].key; return ms.length > 0 && [title(g), h("div", {class: "group metrics"}, ms.map(m => metricRow(m, m.key === one)))]; };
+  skyOf(d.stop);
+  show(head("Trends"), d.stop ? stopCard(d.stop) : h("div", {class: "card"}, h("h3", {}, d.flags.length ? (d.flags.length > 1 ? `${d.flags.length} things to watch` : "One thing to watch") : d.lead), d.flags.length ? h("div", {class: "flags"}, d.flags.map(flagLine)) : p("s", d.lead.startsWith("No data") ? "Connect Intervals.icu in Settings, and your runs and nights appear here." : "Sleep, heart and training all look normal for you.")),
+    cols([group("Training"), d.tests.length > 0 && [title("Tests"), h("div", {class: "card"}, d.tests.map(t => p("s", `${nice(t.date)}: ${t.ok ? (t.kind === "test_tt" ? `threshold HR ${t.lthr}, ${t.threshold_pace} per km` : `${t.drift_pct}% drift at HR ${t.hr}`) : t.why}`)))]], group("Body")));
+  if (key) requestAnimationFrame(() => document.getElementById("m-" + key)?.scrollIntoView({block: "start"}));
 }
 
 // ---------- Settings
@@ -577,8 +679,8 @@ async function settings(open) {
     title("You"), h("div", {class: "group"},
       fold("person", "You and your week", distances, g ? [p("s", "Change your running days, volume or dates in Plan. You see before and after there."), h("div", {class: "btn-row"}, h("a", {class: "btn", href: "#plan"}, "Open Plan"))]
           : [h("label", {}, "Running days"), dayRow(runDays), h("label", {for: "f-long"}, "Long run"), h("select", {id: "f-long"}, pr.days.map(x => h("option", {selected: x === pr.long_day}, x)))],
-        h("label", {}, "Strength days"), dayRow(gym), !g && ["A", "B", "C"].map(x => field("Goal " + x, "f-g" + x, (pr.goals || {})[x])), field("Injuries", "f-inj", pr.injuries), field("Climate and terrain", "f-cli", pr.climate),
-        h("div", {class: "btn-row"}, h("button", {class: "go", onclick: save(() => ({profile: {...(!g && {days: inWeek(runDays), long_day: $("#f-long").value, goals: {A: $("#f-gA").value, B: $("#f-gB").value, C: $("#f-gC").value}}), strength_days: inWeek(gym), injuries: $("#f-inj").value, climate: $("#f-cli").value}}))}, "Save"), h("a", {class: "btn", href: "#start"}, "Change your goal"))),
+        h("label", {}, "Strength days"), dayRow(gym), !g && ["A", "B", "C"].map(x => field("Goal " + x, "f-g" + x, (pr.goals || {})[x])), field("Why you run", "f-why", pr.why), field("What usually gets in the way", "f-block", pr.block), field("Injuries", "f-inj", pr.injuries), field("Climate and terrain", "f-cli", pr.climate),
+        h("div", {class: "btn-row"}, h("button", {class: "go", onclick: save(() => ({profile: {...(!g && {days: inWeek(runDays), long_day: $("#f-long").value, goals: {A: $("#f-gA").value, B: $("#f-gB").value, C: $("#f-gC").value}}), strength_days: inWeek(gym), why: $("#f-why").value, block: $("#f-block").value, injuries: $("#f-inj").value, climate: $("#f-cli").value}}))}, "Save"), h("a", {class: "btn", href: "#start"}, "Change your goal"))),
       ...(guessed ? [limits_, zones_] : [zones_, limits_])),
     title("Data"), h("div", {class: "group"},
       fold("link", "Connections", h("h3", {}, "Intervals.icu"), p("s", st("intervals")), p("s", "Your runs come from here, and workouts are written here. It can pass them on to some watches, such as Garmin. You'll find the key at Intervals.icu under Settings, Developer."), keyBox("intervals", "API key"),
@@ -588,7 +690,7 @@ async function settings(open) {
       fold("log", "Training sources", p("s", "Articles, notes or transcripts you trust. Answers to training questions quote them."), d.docs.map(x => h("div", {class: "row", style: "padding:8px 0"}, h("span", {}, x.title, x.author && h("span", {class: "xs"}, `, ${x.author}`)), h("button", {class: "plain danger", onclick: act(async () => { await api("source/" + x.id, {}, "DELETE"); route(); })}, "Remove"))),
         field("Title", "s-title", ""), field("Author", "s-author", ""), h("label", {for: "s-text"}, "Text"), h("textarea", {id: "s-text", rows: 5}), h("div", {class: "btn-row"}, h("button", {onclick: act(async () => { await api("source", {title: $("#s-title").value, author: $("#s-author").value, text: $("#s-text").value}); toast("Added."); route(); })}, "Add")), h("label", {for: "s-file"}, "Or add .txt and .md files"), h("input", {id: "s-file", type: "file", multiple: true, accept: ".txt,.md", onchange: act(async e => { for (const f of e.target.files) await upload(f, "source"); toast("Added."); route(); })})),
       fold("phone", "Use it on your phone", d.lan ? [p("s", `On the same Wi-Fi, open ${d.lan} on your phone and enter this code.`), p("n", h("b", {id: "code", style: "font-size:28px;letter-spacing:.12em"}, "")), h("button", {disabled: !d.local, onclick: act(async () => { $("#code").textContent = (await api("pair-code")).code; })}, "Pair a phone"), p("xs", "The code works once, for 10 minutes. Your home network can see this traffic, so use it only on Wi-Fi you trust.")] : p("s", "Start RunHarness with --phone to allow other devices. They must pair with a code first."), d.devices > 0 && h("button", {class: "danger", onclick: act(async () => { await api("forget"); toast("All phones are signed out."); route(); })}, `Sign out ${d.devices} paired device${d.devices > 1 ? "s" : ""}`)),
-      fold("down", "Export", p("s", "Everything RunHarness knows, in one JSON file. Keys are not in it."), h("div", {class: "btn-row"}, h("a", {class: "btn", href: "/api/export", download: true}, "Download my data"))))]));
+      h("a", {class: "btn plain about", href: "#welcome"}, "What RunHarness can do", icon("arrow")), fold("down", "Export", p("s", "Everything RunHarness knows, in one JSON file. Keys are not in it."), h("div", {class: "btn-row"}, h("a", {class: "btn", href: "/api/export", download: true}, "Download my data"))))]));
   const f = open && document.getElementById("fold-" + open); if (f) { f.open = true; f.scrollIntoView(); }
 }
 
@@ -597,7 +699,7 @@ $("#tabs").append(h("div", {class: "brand wide"}, h("img", {src: "/static/icon.s
   ...[["today", "Today"], ["chat", "Coach"], ["plan", "Plan"], ["log", "Log"], ["trends", "Trends"]].map(([k, t]) => h("a", {href: "#" + k}, icon(k), t)), h("a", {href: "#settings", class: "wide"}, icon("gear"), "Settings"));
 async function route() {
   clearTimeout(timer); document.querySelector("dialog[open]")?.close();
-  const [name, id] = (location.hash.slice(1) || "today").split("/"), pages = {today, start, chat, plan: () => plan(id), log, trends: () => trends(id), settings: () => settings(id), run: () => run(id)};
+  const [name, id] = (location.hash.slice(1) || "today").split("/"), pages = {today, start, chat, welcome, plan: () => plan(id), log, trends: () => trends(id), settings: () => settings(id), run: () => run(id)};
   const tab = name === "run" ? "log" : name === "start" ? "plan" : name, open = [...view.querySelectorAll("details.fold[open] > summary")].map(s => s.textContent), same = route.at === location.hash, y = scrollY;
   document.body.dataset.page = name;
   document.querySelectorAll("#tabs a").forEach(a => a.hash === "#" + tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));

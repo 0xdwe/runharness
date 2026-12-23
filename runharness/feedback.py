@@ -165,7 +165,7 @@ def merge(fb, new):
     return fb
 
 
-def missing(fb, needs_fuel, seen_before):
+def missing(fb, needs_fuel, seen_before, raced=False):
     """The next thing to ask, or None. Each question is asked once; `asked` remembers that."""
     asked = fb.get("asked", [])
     n = next((x for x in fb.get("niggles") or [] if x.get("kind") == "pain"), None)
@@ -179,6 +179,7 @@ def missing(fb, needs_fuel, seen_before):
         ("pain_kind", n and not urgent and not n.get("mild")),
         ("energy", not fb.get("energy") and not urgent),
         ("fueling", needs_fuel and not fb.get("fueling") and not urgent),
+        ("lessons", raced and not fb.get("lessons") and not urgent),
     ]
     return next((k for k, need in order if need and k not in asked), None)
 

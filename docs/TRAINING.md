@@ -63,6 +63,29 @@ The coaching guide is adapted from [claude-running-coach](https://github.com/Col
 | Mild and above the neck: easy only. Fever, chest or stomach: no running | Source | [Mayo Clinic](https://www.mayoclinic.org/healthy-lifestyle/fitness/expert-answers/exercise/faq-20058494) |
 | Pregnancy and recent birth: cleared by a professional first | Source | Return at about 12 weeks at the earliest, second hand: [NHS leaflet](https://mft.nhs.uk/app/uploads/sites/4/2022/08/Returning-to-exercise-postnatal-period.pdf). The app makes no plan of its own for this |
 
+## How the coach asks and talks
+
+| What it does | Kind | From |
+|---|---|---|
+| Asks about diabetes and kidney disease as well as the heart, and wants a doctor's yes first | Adapted | The ACSM's screening looks at current activity, symptoms, known heart, metabolic or kidney disease, and how hard someone wants to go: [Riebe 2015](https://doi.org/10.1249/MSS.0000000000000664). We ask everyone, also people who already train, which is stricter |
+| Asks what usually gets in the way, has an "if this, then that" answer ready, and shows it again when a run was missed | Adapted | If-then plans raised activity a little when people were reminded of them (0.25, 95% CI 0.05 to 0.45, 13 trials): [Silva 2018](https://doi.org/10.1371/journal.pone.0206294). The answers themselves are judgement |
+| Asks why running matters to them | Judgement | Common on running coaches' intake forms. We found no certification's own form |
+| Names something good first, and treats one bad run as information | Source | Jack Daniels: stay positive, expect ups and downs, and [a good run is never a fluke](https://us.humankinetics.com/blogs/excerpt/the-basic-laws-of-running-according-to-jack-daniels) |
+| Keeps a big dream and makes the next step smaller | Source | [TrainingPeaks](https://www.trainingpeaks.com/coach-blog/what-to-do-when-your-athlete-sets-an-impossible-goal/) |
+| Two race plans: A fits today's fitness, B is still a good day. Without two goal times they go by effort | Source | [McMillan](https://www.mcmillanrunning.com/the-two-plan-rule-of-racing-part-2/). When to switch is judgement |
+| After a race: what did you learn, what would you do differently, and feeling flat is normal | Source | [CTS](https://trainright.com/post-event-blues/) |
+| Medicine, supplements and diets go to a doctor or dietitian | Source | [UESCA](https://uesca.com/navigating-client-questions/) on what a running coach refers on |
+
+## Joining in the middle of training, and the runner's own numbers
+
+| Number | Kind | From |
+|---|---|---|
+| Asked "Are you already training for it?" when the race is within the usual plan length | Judgement | Later than that, nobody is in the middle of a plan yet |
+| Somebody in training starts from their best recent week, at most 12% above the second best. The week they join in counts as such a week | Judgement | One runaway week is not a level, and a half-finished week is not a break |
+| A race needs 97% of `need` or `long_need` before the plan comes without a warning | Judgement | Sessions come in steps of five minutes, so 24.9 km is 25 km |
+| With the runner's own biggest week, normal growth is up to 9% a week. Past that they see the risk first, and after their yes the weeks climb evenly to the number, with the lighter weeks kept at 77% | Judgement | The limits stay the advice. The number is the runner's |
+| A week the runner set lapses when the two weeks before it reach less than 80% of what they were then | Judgement | After illness or a break, an old target is no longer what they said yes to |
+
 ## Paces and the expected race range
 
 | Number | Kind | From |

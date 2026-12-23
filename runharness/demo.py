@@ -10,7 +10,7 @@ from .intervals import FakeServer
 LTHR = 172
 PROFILE = {"name": "Demo", "lthr": LTHR, "max_hr": 189, "threshold_pace_secs": 292, "easy_pace_secs": 378, "thresholds_from": "30-min time trial (demo)",
            "goals": {"A": "3:45", "B": "3:55", "C": "4:10"}, "history": "Two half marathons, first marathon.", "injuries": "Left calf strain two years ago.",
-           "climate": "Cool winters, humid summers.", "devices": "GPS watch, wrist heart rate.", "onboarded": True}
+           "climate": "Cool winters, humid summers.", "devices": "GPS watch, wrist heart rate.", "why": "To see what I can do", "block": "Not enough time", "onboarded": True}
 # The demo week is anchored on today, so there is always a hard session just finished: offset -> (kind, minutes, reps, work, rest)
 WEEK = {0: ("sub_t", 0, 3, 10, 2), 2: ("easy", 45), 4: ("long", 95), 6: ("easy", 40)}
 
@@ -146,6 +146,7 @@ class ScriptedBrain:
                 "signs": [{"sign": s, "days": d, "quote": text} for s, d in rules.find_signs(text)], "red_flag_quote": None}
 
     none = {"action": "none", "session_id": None, "to_date": None, "minutes": None, "why": None}
+    asked = {**none, **dict.fromkeys(("kind", "km", "reps", "work_min", "rest_min"))}
 
     def _debrief(self, f):
         a, p, c = f["actual"], f["planned"] or {}, f["plan_vs_actual"]
@@ -166,7 +167,7 @@ class ScriptedBrain:
 
     def _chat(self, f):
         m = f["message"].lower()
-        out = {"intent": "answer", "reply": "", "change": dict(self.none), "reason": "none", "citations": [], "covered": "not_a_question"}
+        out = {"intent": "answer", "reply": "", "change": dict(self.asked), "reason": "none", "citations": [], "covered": "not_a_question"}
         s = (f["coming_sessions"] or [None])[0]
         day = next((x for x in f["coming_sessions"] if x["weekday"].lower() in m), s)
         why = next((r for r, w in {"sick_below_neck": ("fever", "stomach", "flu"), "sick_above_neck": ("cold", "sick", "nose"), "tired": ("tired", "exhausted"), "pain": ("pain", "hurt"), "heat": ("hot", "heat"),
@@ -176,10 +177,10 @@ class ScriptedBrain:
         if "miss" in m or "skip" in m or "can't run" in m:
             last = (f["recent_sessions"] or [None])[-1] if "missed" in m else None
             t = last or day
-            return {**out, "intent": "missed", "reason": why, "reply": "That happens.", "change": {**self.none, "action": "rest" if t else "none", "session_id": t and t["session_id"]}}
+            return {**out, "intent": "missed", "reason": why, "reply": "That happens.", "change": {**self.asked, "action": "rest" if t else "none", "session_id": t and t["session_id"]}}
         if "move" in m and s:
             to = next((add_days(f["today"], i) for i in range(1, 9) if m.rstrip(".!?").endswith(plan.day_name(add_days(f["today"], i)).lower())), None)
-            return {**out, "intent": "change", "reply": "That works for me.", "change": {**self.none, "action": "move", "session_id": day["session_id"], "to_date": to}}
+            return {**out, "intent": "change", "reply": "That works for me.", "change": {**self.asked, "action": "move", "session_id": day["session_id"], "to_date": to}}
         if "?" in m and f["sources"]:
             x = f["sources"][0]
             return {**out, "covered": "yes", "reply": "Here is what your source says about it.", "citations": [{"source": x["title"], "quote": x["excerpt"].split(". ")[0]}]}

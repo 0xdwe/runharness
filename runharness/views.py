@@ -15,7 +15,7 @@ def session(s, c=None):
     if not s:
         return None
     p, tgt = c.profile if c else {"lthr": 0}, s.get("target") or "hr"
-    out = {k: s.get(k) for k in ("id", "date", "kind", "title", "minutes", "km", "hr_cap", "intent", "note", "feel", "cues", "target", "main", "status", "sync", "sync_error", "origin", "run_id")}
+    out = {k: s.get(k) for k in ("id", "date", "kind", "title", "minutes", "km", "hr_cap", "intent", "note", "feel", "cues", "target", "main", "status", "sync", "sync_error", "origin", "run_id", "shape")}
     out["profile"] = [[x["secs"], x["lo"], x["hi"]] for x in workout.flat(s.get("steps") or [])]
     steps, walk = s.get("steps") or [], s["kind"] == "runwalk"
     inner = lambda x: "Walk" if x.get("z") == "walk" else "Run" if walk else "Work" if _work(x) else "Easy jog"
@@ -44,7 +44,7 @@ def _step(x, name, p, target="hr"):
 def proposal(p, c):
     if not p:
         return None
-    return {**{k: p.get(k) for k in ("id", "status", "kind", "title", "reason", "summary", "flags", "rows", "created")}, "weeks": [{k: w.get(k) for k in ("week", "km", "minutes", "down", "race", "phase")} for w in p.get("weeks") or []],
+    return {**{k: p.get(k) for k in ("id", "status", "kind", "title", "reason", "summary", "flags", "rows", "created", "risk")}, "weeks": [{k: w.get(k) for k in ("week", "km", "minutes", "down", "race", "phase")} for w in p.get("weeks") or []],
             "changes": [{"date": x["date"], "day": day_name(x["date"]), "before": session(x.get("before"), c), "after": session(x.get("after"), c)} for x in p.get("changes", [])]}
 
 
@@ -118,11 +118,21 @@ def today(c):
     return {"date": f"{day_name(t)} {D(t).day} {D(t):%B}", "headline": head, "sub": sub, "note": note, "link": link, "mode": "stop" if hold else "pain" if pain else "new" if not p["onboarded"] else "plan",
             "reassess": bool(pain and t > pain["until"]), "session": session(nxt, c) if not hold and not pain else None, "setup": None if p["onboarded"] else {"brain": bool(c.s.get("brain", {}).get("kind")), "runs": bool(c.hub())}, "waiting": waiting and waiting["id"], "waiting_title": waiting and _low((c.s.session(waiting.get("session_id") or "") or {}).get("title") or waiting["name"]),
             "rest": pain and {"where": pain["where"], "until": day_name(pain["until"]), "left": max(0, (D(pain["until"]) - D(t)).days)},
-            "goal": goal(c), "next": None if hold or pain else life.whats_next(c), "missed": [s["title"] for s in life.missed_now(c)] if p.get("goal") and not (hold or pain) else [], "units": p["units"],
+            "goal": goal(c), "next": None if hold or pain else life.whats_next(c), "answer": life.if_then(p.get("block")), "said": p.get("why") or None, "missed": [s["title"] for s in life.missed_now(c)] if p.get("goal") and not (hold or pain) else [], "units": p["units"],
             "recovery": rec, "week": {"km": tot["done"], "plan": tot["km"], "minutes": round(tot["done_min"]), "plan_minutes": round(tot["minutes"]), "days": [
                 {"day": plan.WD[i], "date": d, "items": [{"kind": s["kind"], "status": "off" if off(c, s) else s["status"], "hard": is_hard(s), "title": s["title"]} for s in wk if s["date"] == d and s["status"] != "dropped" and s["kind"] != "rest"], "today": d == t}
                 for i in range(7) for d in [add_days(monday(t), i)]]},
-            "phase": c.phase(), "race": race and {"name": race["name"], "days": (D(race["date"]) - D(t)).days}, "pending": len(pend), "easy_only": c.s.get("easy_only") if (c.s.get("easy_only") or {}).get("until", "") > t else None}
+            "phase": c.phase(), "race": race and {"name": race["name"], "days": (D(race["date"]) - D(t)).days}, "road": road(c), "pending": len(pend), "easy_only": c.s.get("easy_only") if (c.s.get("easy_only") or {}).get("until", "") > t else None}
+
+
+def road(c):
+    """The plan as a road: each week's height as a share of the biggest week, and where the runner is now. No unit, so nothing to convert."""
+    season, m = c.s.get("season", []), monday(c.today)
+    size = "minutes" if (c.profile.get("goal") or {}).get("kind") == "start" else "km"
+    top = max((w.get(size) or 0 for w in season), default=0)
+    if len(season) < 3 or not top or season[-1]["week"] < m:
+        return None
+    return {"hills": [round((w.get(size) or 0) / top, 2) for w in season], "now": next((i for i, w in enumerate(season) if w["week"] == m), None)}
 
 
 def goal(c):
@@ -131,7 +141,7 @@ def goal(c):
     g, season, m = p.get("goal"), c.s.get("season", []), monday(t)
     if not g:
         return None
-    out = {"kind": g["kind"], "line": planner.goal_line(g), "phase": c.phase()}
+    out = {"kind": g["kind"], "line": planner.goal_line(g), "phase": c.phase(), "trained": bool(g.get("trained"))}
     i = next((i for i, w in enumerate(season) if w["week"] == m), None)
     if g["kind"] in ("start", "comeback", "recover"):
         out.update(show="steps", week=None if i is None else i + 1, of=len(season), starts=season[0]["week"] if season and i is None and season[0]["week"] > m else None)
@@ -180,7 +190,7 @@ def week(c, m):
 def plan_view(c):
     m, real = monday(c.today), c.weeks()
     note = lambda kind: (c.s.notes(kind) or [None])[0]
-    return {"new": not c.profile["onboarded"], "stop": stopped(c), "goal": goal(c), "next": life.whats_next(c), "dials": c.profile["dials"], "away": [a for a in c.profile.get("away") or [] if a["to"] >= c.today and a["mode"] != "normal"], "days": c.profile["days"], "long_day": c.profile["long_day"],
+    return {"new": not c.profile["onboarded"], "stop": stopped(c), "goal": goal(c), "next": life.whats_next(c), "dials": c.profile["dials"], "away": [a for a in c.profile.get("away") or [] if a["to"] >= c.today and a["mode"] != "normal"], "days": c.profile["days"], "long_day": c.profile["long_day"], "peak": {"km": c.profile.get("peak_km"), "long": c.profile.get("peak_long")}, **{k: c.profile.get(k) for k in ("max_min", "avoid", "terrain", "strength_days", "level")},
             "tuneups": (c.profile.get("goal") or {}).get("tuneups") or [], "weeks": [week(c, m), week(c, add_days(m, 7))], "proposals": [proposal(p, c) for p in c.s.proposals() if p["status"] in ("pending", "blocked") and not c.s.get("hold")][:5],
             "season": [{**w, "done": real.get(w["week"], {}).get("km"), "now": w["week"] == m} for w in c.s.get("season", [])], "race": c.profile.get("race"), "goals": c.profile["goals"], "phase": c.phase(),
             "review": note("review"), "phase_review": note("phase"), "race_plan": note("race_plan"), "calendar": calendar_state(c), "today": c.today}
@@ -188,6 +198,15 @@ def plan_view(c):
 
 def calendar_state(c):
     return "off" if not c.hub() else "on" if c.s.get("calendar_ok") else "ask"
+
+
+def log_weeks(c):
+    """The last 16 weeks without gaps: what was run, week by week. An empty week is a zero, not a hole."""
+    w, m, plan_km = c.weeks(), monday(c.today), {x["week"]: x["km"] for x in c.s.get("season", [])}
+    first = min((k for k in w if k >= add_days(m, -105)), default=None)
+    keys = [k for i in range(15, -1, -1) if first and (k := add_days(m, -7 * i)) >= first]
+    row = lambda k: w.get(k) or {}
+    return [{"week": k, "km": row(k).get("km") or 0, "minutes": row(k).get("minutes") or 0, "long_km": row(k).get("longest_km") or 0, "runs": row(k).get("runs") or 0, "typed": bool(row(k).get("typed")), "plan": plan_km.get(k), "now": k == m} for k in keys]
 
 
 def log(c):
@@ -198,7 +217,7 @@ def log(c):
         out.append({"id": r["id"], "kind": (s or {}).get("kind") or "easy", "week": monday(r["start"][:10]), "this_week": monday(t), "date": r["start"][:10], "day": f"{day_name(r['start'][:10])[:3]} {D(r['start'][:10]).day} {D(r['start'][:10]):%b}", "title": (s or {}).get("title") or r["name"], "km": r.get("km"),
                     "time": hm(r["secs"] / 60) if r.get("secs") else None, "avg_hr": r.get("avg_hr") and round(r["avg_hr"]), "rpe": fb.get("rpe"), "headline": d.get("headline"), "stop": d.get("stop", False),
                     "pain": [rules.place(n) for n in fb.get("niggles") or []]})
-    return out
+    return {"runs": out, "weeks": log_weeks(c), "minutes": (c.profile.get("goal") or {}).get("kind") == "start"}
 
 
 def run(c, rid):
@@ -289,8 +308,17 @@ def trends(c):
 
 
 # ---------------------------------------------------------------- miles
-OWN = {"words", "said", "note_own", "units", "id", "examples"}  # the runner's own words stay as they were typed
-KM_KEYS = {"km", "long_km", "done", "plan", "target"}
+OWN = {"words", "said", "note_own", "units", "id", "examples", "quote", "source"}  # the runner's own words stay as they were typed
+KM_KEYS = {"km", "long", "long_km", "done", "plan", "target"}
+
+
+SEP = r"(?:[–-]| / | → | then | to )"  # one unit after a list of numbers counts for all of them
+PACES = re.compile(rf"(\d+:\d\d(?:{SEP}\d+:\d\d)*) per km\b")
+KMS = re.compile(rf"(?<![\d.:])(\d+(?:\.\d+)?(?:{SEP}\d+(?:\.\d+)?)*) km\b")
+
+
+def mi_pace(x):
+    return re.sub(r"(\d+):(\d\d)", lambda m: pace(int(m[1]) * 60 + int(m[2]), 0.621371), x)
 
 
 def miles(x, key=None, inside=None):
@@ -300,12 +328,14 @@ def miles(x, key=None, inside=None):
             return x
         dist = x.get("unit") == "km" or "km" in x or "phase" in x
         out = {k: miles(v, k, dist) if k not in OWN else v for k, v in x.items()}
-        return {**out, "unit": "mi", "series": [{**p, "v": to_mi(p.get("v")), **({"target": to_mi(p["target"])} if p.get("target") else {})} for p in x.get("series", [])]} if x.get("unit") == "km" and "series" in x else out
+        return {**out, "unit": "mi", **({"value": to_mi(x["value"])} if isinstance(x.get("value"), (int, float)) else {}), "series": [{**p, "v": to_mi(p.get("v")), **({"target": to_mi(p["target"])} if p.get("target") else {})} for p in x.get("series", [])]} if x.get("unit") == "km" and "series" in x else out
     if isinstance(x, list):
         return [miles(v, key, inside) for v in x]
     if isinstance(x, str):
-        x = re.sub(r"(\d+):(\d\d)(?:–(\d+):(\d\d))? per km", lambda m: "–".join(pace(int(a) * 60 + int(b), 0.621371) for a, b in ((m[1], m[2]), (m[3], m[4])) if a) + " per mile", x)
-        return re.sub(r"(\d+(?:\.\d+)?)(?:(–| to )(\d+(?:\.\d+)?))? km\b", lambda m: f"{to_mi(float(m[1])):g}{m[2] or ''}{f'{to_mi(float(m[3])):g}' if m[3] else ''} mi", x)
+        if key in ("pace", "pace_per_km"):
+            return mi_pace(x)
+        x = PACES.sub(lambda m: mi_pace(m[1]) + " per mile", x)
+        return KMS.sub(lambda m: re.sub(r"\d+(?:\.\d+)?", lambda n: f"{to_mi(float(n[0])):g}", m[1]) + " mi", x)
     if inside and key in KM_KEYS and isinstance(x, (int, float)) and not isinstance(x, bool):
         return to_mi(x)
     return x

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from conftest import TODAY, make_world
 
-from runharness import calc, demo, planner, prompts, rules, start, views, workout
+from runharness import calc, demo, life, planner, prompts, rules, start, views, workout
 from runharness.brain import BrainError
 from runharness.calc import add_days
 from runharness.coach import Coach
@@ -309,7 +309,7 @@ def ask(c, *steps):
 def interview(c, first, **say):
     """Answer whatever is asked, so a test doesn't depend on the order of the questions."""
     v, seen = ask(c, first), []
-    given = {"health": "None of these", "can_run": "Not at all yet", "level": "More than 3 years", "aim": "Getting faster", "best": "No", "focus": "Endurance", "days": {"days": DAYS4, "long_day": "Sun"}, "max_min": "No limit", "extras": "", **say}
+    given = {"training": "No, I'm starting now", "health": "None of these", "can_run": "Not at all yet", "level": "More than 3 years", "aim": "Getting faster", "best": "No", "focus": "Endurance", "days": {"days": DAYS4, "long_day": "Sun"}, "max_min": "No limit", "extras": "", "block": "Nothing really", "why": "Skip", **say}
     while v["screen"] == "question" and len(seen) < 15:
         k = v["question"]["key"]
         assert k in given, f"unexpected question: {k}"
@@ -357,7 +357,7 @@ def test_13_from_zero_to_5k_is_run_walk_in_minutes():
     c = runner(0)
     v, seen = interview(c, "I want to run 5K, I have never run before", days={"days": ["Mon", "Wed", "Sat"], "long_day": "Sat"})
     assert v["screen"] == "preview" and v["plan"]["metric"] == "minutes"
-    assert set(seen) <= {"health", "can_run", "days", "max_min", "extras"}  # no HR, no pace asked
+    assert set(seen) <= {"health", "can_run", "days", "max_min", "extras", "block", "why"}  # no HR, no pace asked
     assert ask(c, {"accept": True}) and start.accept(c)["ok"]
     runs = [s for s in c.s.sessions() if s["kind"] in workout.RUN_KINDS]
     first = [s for s in runs if s["date"] < add_days(runs[0]["date"], 28)]
@@ -546,12 +546,12 @@ def test_24_a_marathon_from_before_the_upgrade_is_untouched(tmp_path):
     con = sqlite3.connect(tmp_path / "old.db")
     con.executescript(gzip.open(data / "marathon_before.sql.gz", "rt").read())
     con.close()
-    old = json.loads(gzip.open(data / "marathon_before.json.gz", "rt").read())
+    old = json.loads(gzip.open(data / "marathon_before.json.gz", "rt").read().replace(" km against 26 planned.", " km against 26 km planned."))  # that sentence got its unit since
     c = Coach(Store(str(tmp_path / "old.db")), brain=demo.ScriptedBrain, today=lambda: TODAY)
     facts, draft = c.review_facts(c.review_week(), "")
     for s in draft:
         s.pop("id")
-    new = json.loads(json.dumps({"plan": views.plan_view(c), "log": views.log(c), "zones": calc.zones(c.profile["lthr"]), "profile": c.profile, "weeks": c.weeks(), "season": c.s.get("season"), "limits": c.limits, "sessions": c.s.sessions(),
+    new = json.loads(json.dumps({"plan": views.plan_view(c), "log": views.log(c)["runs"], "zones": calc.zones(c.profile["lthr"]), "profile": c.profile, "weeks": c.weeks(), "season": c.s.get("season"), "limits": c.limits, "sessions": c.s.sessions(),
                                  "runs": [{k: v for k, v in r.items() if k not in ("series", "hr_hist")} for r in c.s.runs()], "next_week": draft, "target": facts["next_week"], "today": views.today(c), "trends": views.trends(c)}))
     for part in old:
         same(old[part], new[part], part)
@@ -564,3 +564,211 @@ def test_plans_across_every_goal_pass_the_limits_or_are_declined(n):
     for case in list(sweep.cases())[n * 5::97][:12]:
         status, _, label, why = sweep.one(case)
         assert status != "failed", (label, why)
+
+
+# ---------------------------------------------------------------- the runner decides: joining mid-training, going ahead, own numbers
+MONTH = {"past": [{"week": add_days(calc.monday(NOW), -7 * i), "km": km, "long": long} for i, km, long in ((4, 38, 18), (3, 41, 20), (2, 36, 15), (1, 43, 22))]}
+
+
+def test_25_someone_already_training_for_a_marathon_carries_on():
+    c = runner(0)
+    v, seen = interview(c, race_words(42, 11), training="Yes, I'm in the middle of it", past=MONTH, level="1 to 3 years")
+    assert v["screen"] == "preview" and "km" not in seen
+    assert any("already in training" in x for x in v["plan"]["why"]) and v["plan"]["weeks"][0]["phase"] != "Base"
+    assert v["plan"]["weeks"][0]["km"] >= 28 and max(w["long_km"] for w in v["plan"]["weeks"]) > 22
+    assert start.accept(c)["ok"] and not c.profile["goal"].get("anyway")
+    assert [w["km"] for w in views.log_weeks(c)][:4] == [38, 41, 36, 43] and all(w["typed"] for w in views.log_weeks(c)[:4])
+    again = life.replan(c, "again", ask=True, title="again", max_min=90)  # a rebuild doesn't take them for somebody after a break
+    assert again["ok"] and c.s.proposal(again["proposal"])["weeks"][0]["km"] >= 28
+
+
+def test_25_the_weeks_they_type_are_checked():
+    c = runner(0)
+    ask(c, race_words(42, 11))
+    v = ask(c, "None of these")
+    v = ask(c, "Yes, I'm in the middle of it")
+    assert v["question"]["key"] == "past"
+    for bad in ([{**MONTH["past"][0], "long": 60}], [{**MONTH["past"][0], "km": -3}], [{**MONTH["past"][0], "km": "lots"}], [{**MONTH["past"][0], "week": "2020-01-06"}], MONTH["past"][:1]):
+        v = ask(c, {"past": bad})
+        assert v["question"]["key"] == "past" and v["hint"]
+
+
+def test_26_a_risky_goal_is_a_warning_and_the_runner_decides():
+    c = runner(16)
+    v, _ = interview(c, race_words(42, 9), level="1 to 3 years")
+    d = v["declined"]
+    assert v["screen"] == "declined" and d["can"] and d["risk"] and d["better"]
+    v = ask(c, {"choose": "anyway"})
+    assert v["screen"] == "preview" and any("You chose to go ahead" in x for x in v["plan"]["why"])
+    assert start.accept(c)["ok"] and c.profile["goal"]["anyway"]
+    assert not planner.check(c.profile, {"weeks": [{**w, "sessions": c.s.sessions(w["week"], add_days(w["week"], 6))} for w in c.s.get("season")]}, life.base(c, life.first_monday(c), c.profile), c.limits)
+
+
+def test_26_health_stops_are_never_a_choice():
+    c = runner(30)
+    ask(c, race_words(42, 9))
+    v = ask(c, "Heart condition, chest pain, fainting or dizziness")
+    assert v["screen"] not in ("declined", "preview")
+    v = ask(c, {"choose": "anyway"})
+    assert v["screen"] not in ("declined", "preview") and not start.accept(c)["ok"]
+
+
+def planned(km=32):
+    c = runner(km)
+    interview(c, race_words(21, 14), level="1 to 3 years")
+    assert start.accept(c)["ok"]
+    return c, add_days(calc.monday(NOW), 7)
+
+
+def test_27_the_runner_sets_a_week_and_a_peak():
+    c, wk = planned()
+    km = lambda: rules.week_totals([s for s in c.s.sessions(wk, add_days(wk, 6)) if s["status"] == "planned"])["km"]
+    before = km()
+    r = life.week_target(c, wk, 60)
+    assert not r["ok"] and r["ask"]["risk"] and km() == before  # first the risk
+    small = r["ask"]["better"]
+    assert small and life.week_target(c, wk, small["km"])["ok"]  # what I recommend goes through without a warning
+    assert life.week_target(c, wk, 60, sure=True)["ok"] and abs(km() - 60) < 5
+    r = life.peak(c, 80)
+    assert r["ask"]["why"] and "peak_km" not in c.s.get("profile")
+    r = life.peak(c, 80, sure=True)
+    assert r["proposal"] and c.approve(r["proposal"])["ok"] and c.profile["peak_km"] == 80
+
+
+def test_27_a_workout_can_be_changed_added_and_removed():
+    c, wk = planned()
+    easy = next(s for s in c.s.sessions(wk, add_days(wk, 6)) if s["kind"] in ("easy", "strides"))
+    assert life.edit(c, {"id": easy["id"], "kind": "easy", "minutes": easy["minutes"] - 10 if easy["minutes"] > 30 else 25})["ok"]
+    free = next(d for i in range(7) if (d := add_days(wk, i)) and not [s for s in c.s.sessions(d, d) if s["status"] == "planned"])
+    r = life.edit(c, {"date": free, "kind": "intervals", "reps": 5, "work_min": 4, "rest_min": 2})
+    if not r["ok"]:
+        assert r["ask"]["risk"] and not c.s.sessions(free, free)
+        assert life.edit(c, {"date": free, "kind": "intervals", "reps": 5, "work_min": 4, "rest_min": 2}, sure=True)["ok"]
+    new = c.s.sessions(free, free)[0]
+    assert new["shape"]["reps"] == 5 and life.edit(c, {"id": new["id"], "remove": True})["ok"]
+    assert not [s for s in c.s.sessions(free, free) if s["status"] == "planned"]
+
+
+def test_28_pain_and_medical_stops_beat_do_it_anyway():
+    for stop in ("chest pain during my run", "sharp pain in my left calf, I had to limp home"):
+        c, wk = planned()
+        c.handle(stop)
+        day = c.today
+        r = life.edit(c, {"date": day, "kind": "easy", "minutes": 30}, sure=True)
+        assert not r["ok"] and "ask" not in r
+
+
+def test_29_in_chat_a_wish_becomes_a_proposal_that_only_the_runner_approves():
+    c, wk = planned()
+    before = c.s.sessions()
+    for say in ("make next week 60 km", "I want to do 5x1 km on Saturday", "make the long run 30 km"):
+        c.handle(say)
+        pid = c.s.messages()[-1]["meta"]["proposal"]
+        assert c.s.proposal(pid)["status"] == "pending" and c.s.proposal(pid)["risk"], say
+    assert c.s.sessions() == before
+    assert c.approve(pid)["ok"] and c.s.sessions() != before
+    ask_ = {"action": "week_km", "session_id": None, "to_date": wk, "minutes": None, "why": "asked", "kind": None, "km": 70, "reps": None, "work_min": None, "rest_min": None}
+    now = c.s.sessions()
+    ok, _, pid = c.change(ask_, "asked", asked=True)  # a brain can put it in front of them, and nothing more
+    assert ok and pid and c.s.sessions() == now
+    assert not c.change(ask_, "asked")[0]  # and not at all when the runner didn't ask
+
+
+def test_30_a_question_or_a_story_changes_nothing():
+    c, wk = planned()
+    for say in ("can I run 60 km next week?", "I ran 60 km this week", "I did 5x1 km on Tuesday", "I can't run 20 km on Sunday"):
+        assert life.wished(c, say.lower()) is None, say
+
+
+# ---------------------------------------------------------------- health always comes before a wish
+def test_a_wish_never_talks_over_illness_or_pain():
+    for say in ("I have a fever, make today an easy run", "My knee is sore, make tomorrow easy", "I threw up last night, make tomorrow 5 km", "my calf aches, change Saturday to 10 km",
+                "I sprained my ankle, make tomorrow 5 km", "make next week 20 km, I have a chest infection", "I'm limping, make tomorrow 4 km"):
+        c, _ = planned()
+        assert life.wished(c, say.lower()) is None, say
+    for say in ("My knee aches so I only want to do 30 min tomorrow", "I have a fever, I only have 30 min today"):
+        c, _ = planned()
+        c.handle(say)
+        assert not [p for p in c.s.proposals("pending") if p.get("workout")], say
+    for say in ("I only have 30 min today", "I only have 30 min, it's cold", "I have 30 min and no pain", "I have 30 min, my legs are a bit sore"):
+        c, _ = planned()
+        c.handle(say)
+        assert [p for p in c.s.proposals("pending") if p.get("workout")], say
+    c, _ = planned()
+    assert life.wished(c, "make saturday 30 minutes easy")  # and a plain wish still works
+    for say in ("move saturday to sunday", "make next week 5 km more", "swap my long run and tuesday's easy run", "make the run on 12 june 10 km"):
+        assert life.wished(c, say) is None, say
+
+
+def test_no_run_is_added_on_a_day_off_for_pain_even_before_the_answer():
+    c, wk = planned()
+    day = next(s["date"] for s in c.s.sessions(c.today) if s["kind"] in ("easy", "long"))
+    s = c.s.sessions(day, day)[0]
+    c.s.put_proposal({"kind": "pain", "title": "Two days off", "reason": "", "changes": [{"date": day, "before": s, "after": None}], "flags": []})
+    r = life.edit(c, {"id": s["id"], "minutes": 30}, sure=True)
+    assert not r["ok"] and "rest" in r["why"] and "ask" not in r
+    other = next(x for x in c.s.sessions(add_days(day, 1)) if x["status"] == "planned" and x["kind"] == "easy")
+    r = life.move(c, other["id"], day, sure=True)
+    assert not r["ok"] and not r["can_force"]
+    p = c.s.put_proposal({"kind": "change", "title": "x", "reason": "", "changes": [{"date": day, "before": s, "after": s}], "flags": []})
+    assert not c.approve(p["id"])["ok"] and c.s.proposal(p["id"])["status"] == "pending"
+
+
+def test_a_beginner_with_little_time_still_gets_a_run_walk_plan():
+    for time in ("30 minutes", "25 minutes"):
+        c = runner(0)
+        v, _ = interview(c, "I want to run 5K, I have never run before", max_min=time)
+        assert v["screen"] == "preview", time
+        assert start.accept(c)["ok"] and all(s["shape"]["reps"] > 1 for s in c.s.sessions(c.today, add_days(c.today, 40)) if s["kind"] == "runwalk")
+
+
+def test_a_first_plan_warns_about_running_without_breaks():
+    c = runner(0)
+    interview(c, "I've never run before")
+    assert start.accept(c)["ok"] and c.profile["goal"]["kind"] == "start"
+    s = next(x for x in c.s.sessions(c.today) if x["kind"] == "runwalk")
+    r = life.edit(c, {"id": s["id"], "kind": "easy", "minutes": 45})
+    assert r["ask"]["risk"] == rules.RISK["beginner_run"] and r["ask"]["better"]["kind"] == "runwalk"
+    assert life.edit(c, {"id": s["id"], **{k: v for k, v in r["ask"]["better"].items() if k != "label"}})["ok"]
+
+
+def test_a_week_set_before_an_illness_does_not_come_back_after_it():
+    c, wk = planned()
+    clock = [NOW]
+    c._today = lambda: clock[0]
+    assert life.week_target(c, add_days(wk, 21), 60, sure=True)["ok"] and c.profile["targets"]
+    clock[0] = add_days(wk, 14)  # and then two weeks without a run
+    p, _, _, r = life.rebuild(c)
+    assert r["ok"] and not p["targets"] and max(w["km"] for w in r["weeks"][:2]) < 45
+
+
+def test_someone_who_joined_midway_keeps_the_plan_they_accepted():
+    clock = [NOW]
+    c = runner(0, clock)
+    interview(c, race_words(42, 11), training="Yes, I'm in the middle of it", past=MONTH, level="1 to 3 years")
+    assert start.accept(c)["ok"]
+    was = [(w["week"], w["km"]) for w in c.s.get("season")]
+    clock[0] = c.profile["goal"]["first"]
+    life.roll(c)
+    assert [(w["week"], w["km"]) for w in c.s.get("season")] == was
+
+
+def test_race_week_asks_for_patience_instead_of_failing():
+    clock = [NOW]
+    c = runner(32, clock)
+    interview(c, race_words(21, 14), level="1 to 3 years")
+    assert start.accept(c)["ok"]
+    clock[0] = add_days(calc.monday(c.profile["race"]["date"]), 2)
+    r = life.replan(c, "x", max_min=60)
+    assert not r["ok"] and "Your race is this week" in r["why"]
+    c.start_review()
+    assert not c.flow and not [p for p in c.s.proposals("pending") if p["kind"] == "week"]
+
+
+def test_going_back_forgets_the_biggest_week_of_the_earlier_goal():
+    c = runner(32)
+    interview(c, race_words(42, 20), level="1 to 3 years")
+    start.step(c, {"peak": {"km": 85, "long": 34, "sure": True}})
+    assert c.s.get("start")["peak"]
+    start.step(c, {"back": True})
+    assert not c.s.get("start")["peak"]

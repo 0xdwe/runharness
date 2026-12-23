@@ -36,7 +36,7 @@ cd runharness
 uv run runharness
 ```
 
-Your browser opens at `http://localhost:8765`, and the first screen takes you through three steps:
+Your browser opens at `http://localhost:8765`, and after a short welcome you go through three steps:
 
 1. **Choose your AI.**
    - Claude Code or Codex, if you already use one. RunHarness runs the app you're signed in to and never sees your login.
@@ -56,18 +56,22 @@ The AI is the voice. RunHarness is the coach's notebook, calculator and rule boo
 - **Code does the maths.** Totals, zones, load and limits never come from the model.
 - **Safety doesn't depend on the AI.** Chest pain, fainting or dizziness stops training in code, before any AI is asked. Sharp
   pain, or the same pain three runs in a row, leads to rest days, and code decides that too.
-- **It says no when it should.** If a date or a time isn't realistic, you get the reason, one better option and one alternative.
+- **It warns, and you decide.** If a goal, a week or a workout looks risky, you hear what could go wrong and what it would do instead.
+  Then you can do it anyway. Pain and medical stops are fixed, so are easy days after several warning signs, and someone new to
+  running does a first 5K before a longer race.
+- **Already in training?** Your last four weeks come from Intervals.icu, or you type them, and the plan carries on from there.
+- **Easy to change.** Set your weekly distance, longest run or any workout by tapping, or say "make next week 45 km" in the chat.
 - **Life happens.** Missed runs, a holiday, new days or a new goal rebuild the plan from what you really ran. Lost km are never added back.
 - **You approve big changes.** You see before and after, then approve or reject. No AI can approve its own idea.
 - **Switch AI any time.** Your history, plan and limits stay the same.
 
-![A new plan before you accept it: the goal, the reason, and a typical week](docs/images/preview.jpg)
+![A new plan before you accept it: the goal, the reasons, and the distance week by week](docs/images/preview.jpg)
 
 ![Plan in a browser window: all seven days with their sessions](docs/images/plan.jpg)
 
 | A debrief on a phone | Trends, in words first |
 |---|---|
-| ![A debrief that starts with the verdict](docs/images/debrief-phone.jpg) | ![Recovery, sleep, HRV and resting heart rate with a plain verdict each](docs/images/trends-phone.jpg) |
+| ![A debrief that starts with the verdict](docs/images/debrief-phone.jpg) | ![Trends on one page: each metric is a row with a plain verdict, and its chart opens in place](docs/images/trends-phone.jpg) |
 
 ## Your data stays yours
 

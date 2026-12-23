@@ -107,6 +107,8 @@ def build(coach):
         """Six weeks of volume, intensity, load, recovery and feedback, plus a draft of next week that respects every limit."""
         if x := stopped():
             return x
+        if why := c.after_race(c.review_week()):
+            return {"error": why}
         c.sync()
         return c.review_facts(c.review_week(), life_and_next_week)[0]
 
@@ -119,6 +121,8 @@ def build(coach):
         try:
             if monday(week_of) != week_of:
                 return {"error": "week_of must be a Monday."}
+            if why := c.after_race(week_of):
+                return {"error": why}
             built = c.build_week(week_of, sessions)
         except (ValueError, KeyError, TypeError) as e:
             return {"error": str(e)}

@@ -5,11 +5,11 @@ change can never sneak past a limit. Lost km are never added back.
 """
 import re
 
-from . import calc, plan, planner, rules
+from . import calc, feedback, plan, planner, rules
 from .calc import D, add_days, hm, monday
 from .plan import WD, day_name
 from .store import new_id
-from .workout import RUN_KINDS, is_hard
+from .workout import REP_KINDS, RUN_KINDS, is_hard
 
 SEASON = ("week", "phase", "km", "minutes", "long_km", "long_min", "down", "race", "left", "usual", "stage", "off")
 AWAY = {"none": "no running", "easy": "easy running only", "normal": "running as normal"}
@@ -21,12 +21,21 @@ def first_monday(c):
     return m if D(c.today).weekday() <= 1 and not (c.weeks().get(m) or {}).get("km") else add_days(m, 7)
 
 
-def base(c, start, p, said=None):
-    """The baseline, counting the current week as it will probably end."""
-    done, m = c.weeks(), monday(c.today)
+def joined(c, past):
+    """What the week in which somebody in training joins probably looks like: their level, without one runaway week."""
+    done = c.weeks(past)
+    top = {k: sorted((done[w][k] for w in past), reverse=True) for k in ("km", "minutes")}
+    return {"week": monday(c.today), **{k: round(min(v[0], 1.12 * v[1]), 1) for k, v in top.items()}}
+
+
+def base(c, start, p, said=None, past=None, mid=False):
+    """The baseline, counting the current week as it will probably end. `past`: weeks the runner filled in. `mid`: in training already."""
+    done, m = c.weeks(past, usual=True), monday(c.today)
     if start > m and (now := c.history(include_planned=True).get(m)):
         done = {**done, m: {**(done.get(m) or {}), **now, "longest_km": max((done.get(m) or {}).get("longest_km") or 0, max([s["km"] for s in c.s.sessions(c.today, add_days(m, 6)) if s["status"] == "planned" and s["kind"] in RUN_KINDS and s["kind"] != "race"] or [0]))}}
-    return planner.baseline(done, c.today, start, p.get("easy_pace_secs") or planner.EASY_PACE[p["level"]], said, mid=bool(c.s.get("season") and c.profile.get("goal")))
+    if past and start > m:
+        done = {**done, m: {**(done.get(m) or {}), **{k: max((done.get(m) or {}).get(k) or 0, v) for k, v in joined(c, past).items() if k != "week"}}}
+    return planner.baseline(done, c.today, start, p.get("easy_pace_secs") or planner.EASY_PACE[p["level"]], said, mid=bool(mid or c.s.get("season") and c.profile.get("goal")))
 
 
 # ---------------------------------------------------------------- saving a plan
@@ -42,6 +51,9 @@ def install(c, p, weeks, why):
     past = [w for w in c.s.get("season", []) if w["week"] < weeks[0]["week"]]
     c.s.set("season", past + [{k: w[k] for k in SEASON if k in w} for w in weeks])
     save_sessions(c, [s for w in weeks for s in w["sessions"]], start, None, why)
+    for s in c.s.sessions(start, "9999"):  # workouts another app put on the calendar would count twice. They are hidden here and stay there
+        if s["origin"] == "calendar" and s["status"] == "planned" and s["kind"] in RUN_KINDS and s["kind"] != "race":
+            c.s.put_session({**s, "status": "dropped", "why": "your RunHarness plan covers this day"})
     for x in c.s.proposals("pending"):
         if x["kind"] in ("week", "plan", "change"):
             c.s.put_proposal({**x, "status": "replaced"})
@@ -83,6 +95,11 @@ def rebuild(c, now=True, **changes):
         elif rows:
             g["stage"] = rows[-1]["stage"]
     p["goal"] = g
+    if g["kind"] in ("race", "start") and g.get("date") and start > g["date"]:
+        return p, None, start, {"ok": False, "why": "Your race is this week, so there is no week left to plan before it. Ask me again after the race."}
+    last = next((w for w in season if w["week"] == add_days(start, -7)), None)
+    if p.get("targets") and "targets" not in changes and last and last["km"] and not last.get("off") and ((c.history(include_planned=True).get(last["week"]) or {}).get("km") or 0) < .7 * last["km"]:
+        p["targets"] = {}  # a week set before an illness or a break is no longer what they said yes to
     b = base(c, start, p, said=c.profile.get("start_km"))
     if b["source"] != "data" and season:  # no data at all: go by the plan as it stands
         row = next((w for w in reversed(season) if w["week"] < start and w["km"] and not w["down"]), None)
@@ -90,7 +107,8 @@ def rebuild(c, now=True, **changes):
             b.update(km=row["km"], minutes=row["minutes"], longest_km=max(w["long_km"] for w in season if w["week"] < start), usual_km=row["km"], history={w["week"]: {"km": w["km"], "minutes": w["minutes"], "hard_min": 0} for w in season if w["week"] < start})
     past = [w["down"] for w in season if w["week"] < start]
     since = next((i for i, down in enumerate(reversed(past)) if down), len(past))
-    b["since_down"] = min(b["since_down"], since) if b["source"] == "data" else since  # lighter weeks stay where the plan had them
+    if past or not g.get("trained"):  # somebody who just joined has no plan weeks behind them, only their own
+        b["since_down"] = min(b["since_down"], since) if b["source"] == "data" else since  # lighter weeks stay where the plan had them
     index = (D(start) - D(g["since"])).days // 7 if g.get("since") else 0
     return p, b, start, planner.propose(p, b, start, c.limits, first_index=max(index, 0))
 
@@ -133,6 +151,10 @@ def replan(c, reason, ask=True, title="", **changes):
     p, _, start, r = rebuild(c, now=not ask, **changes)  # what the runner asks for starts next week, so this week stays as they know it
     if not r["ok"]:
         return {"ok": False, "why": r["why"], "better": r.get("better"), "other": r.get("other")}
+    if r.get("short") and ("peak_km" in changes or "peak_long" in changes) and not changes.get("peak_sure"):
+        return {"ok": False, "ask": too_steep(r)}
+    if r.get("short") and changes.get("peak_sure"):
+        reason += " With your days and your time it gets as far as " + " and ".join(f"{v[1]:.0f} km {'a week' if k == 'km' else 'for the longest run'}" for k, v in r["short"].items()) + "."
     rows = compare(c, r["profile"], start, r)
     if not ask:
         pairs = coming_rows(c, start, r)
@@ -182,6 +204,19 @@ def reason_in(text):
     return next((k for k, pat in WHY if re.search(pat, t)), None)
 
 
+ANSWERS = ((r"\bpains?\b|\bach(?:e|es|ing)\b|injur|hurt|\bsore|niggle|fractur", "If something hurts, stop and tell me the same day, so we can change the plan before it gets worse."),  # pain and illness first: no "short version" for those
+           (r"\bsick|\bill\b|\billness|\bflu\b|\bfever", "If you're ill, don't run. Tell me, and I'll change the plan."),
+           (r"motivat|feel like|lazy|bored|mood", "If you don't feel like running, go out for just ten minutes. If you still don't want to after that, walk home. Showing up counts."),
+           (r"\btime\b|bus(?:y|ier)|\bwork|\bjob\b|\bkids?\b|famil|travel|\blife\b", "If the day fills up, run a short version. Even 15 easy minutes keep the habit."),
+           (r"tired|sleep|energy|exhaust", "If you're worn out, run easy instead of hard. If it lasts more than a few days, tell me, and I'll make the week lighter."),
+           (r"weather|\brain|\bheat\b|\bhot\b|\bcold\b|\bdark|snow|\bwind", "If the weather is bad, tell me. I'll move the run to a better day, or you can take it to a treadmill."))
+
+
+def if_then(block):
+    """The answer that is ready before the usual obstacle comes up, or None."""
+    return next((a for pat, a in ANSWERS if re.search(pat, (block or "").lower())), None)
+
+
 def settle_missed(c, why, lost):
     """After the reason is known: nothing is made up. When most of a week is gone, the coming weeks are rebuilt from what was run."""
     m = monday(c.today)
@@ -198,7 +233,7 @@ def settle_missed(c, why, lost):
         a, b = out["next"]
         if abs(a["km"] - b["km"]) >= 1:
             when = "This week" if b["week"] == m else "Next week"
-            c.say(f"I planned again from today, starting from what you really ran. {when} is {b['km']:.0f} km instead of {a['km']:.0f}. The missed km stay missed: catching up is how people get hurt.", kind="note")
+            c.say(f"I planned again from today, starting from what you really ran. {when} is {b['km']:.0f} km instead of {a['km']:.0f} km. The missed km stay missed: catching up is how people get hurt.", kind="note")
     elif not out["ok"]:
         say_replan(c, out, "", "")
 
@@ -336,6 +371,224 @@ def watch_pattern(c):
         adjust(c, seen)
 
 
+# ---------------------------------------------------------------- the runner's own numbers
+def too_steep(r):
+    """A peak that safe steps don't reach: what they get, what it would take, and the risk."""
+    km, long = (r["short"].get(k) for k in ("km", "long"))
+    got = " and ".join(x for x in (km and f"{km[1]:.0f} km a week", long and f"a longest run of {long[1]:.0f} km") if x)
+    want = " and ".join(x for x in (km and f"{km[0]:g} km a week", long and f"a longest run of {long[0]:g} km") if x)
+    return {"title": "That carries a risk", "why": f"In safe steps, and with your days and your time, this plan reaches {got}. You asked for {want}.", "risk": rules.RISK["week_km" if km else "long_spike"],
+            "advice": f"I'd go for {got}. If it feels easy in a few weeks, you can add more.", "safe": {"km": km and int(km[1]), "long": long and int(long[1])}}
+
+
+def peak(c, km=None, long=None, sure=False, safe=False):
+    """The most km a week, and the longest run, that the plan builds up to."""
+    g = c.profile.get("goal")
+    if not g or g["kind"] in ("start", "recover"):
+        return {"ok": False, "why": "This plan goes by minutes or by recovery, so it has no weekly target." if g else "This works on a plan that I built from a goal. Choose one in Plan first."}
+    if km and not 5 <= km <= 250 or long and not 3 <= long <= 60 or km and long and long > km or not (km or long):
+        return {"ok": False, "why": "Pick a week from 5 to 250 km, and a longest run of at most 60 km that fits into it."}
+    now = {"peak_km": km or c.profile.get("peak_km"), "peak_long": long or c.profile.get("peak_long")}
+    want = " and ".join(x for x in (km and f"up to {km:g} km a week", long and f"a longest run of {long:g} km") if x)
+    out = replan(c, f"You asked for {want}." + (" That's faster than I'd build it, and you know the risk." if sure else ""), title=want[0].upper() + want[1:], **now, targets={}, **({"peak_sure": True} if sure else {}))
+    if out.get("ask"):
+        out["ask"].update(km=km, long=long)
+    if safe and out.get("ask"):  # as far as safe steps go
+        p, _, start, r = rebuild(c, now=False, **now, targets={})
+        got = {k: int(v[1]) for k, v in (r.get("short") or {}).items()}
+        return peak(c, got.get("km") or km, got.get("long") or long, safe=True)  # smaller every time, so this ends
+    return out
+
+
+def pain_first(c, sessions):
+    """Why no run goes on these days until a question about pain is answered, or None."""
+    run = [s for s in sessions if s["kind"] in RUN_KINDS]
+    if run and (h := c.s.get("pain_hold")) and h["until"] < c.today:
+        return f"The days off are done, but I don't know yet how the {h['where']} feels. Tell me on Today first."
+    rest = {x["date"] for p in c.s.proposals("pending") if p["kind"] == "pain" for x in p["changes"] if not x["after"]}
+    s = next((s for s in run if s["date"] in rest), None)
+    return s and f"I asked you to rest on {day_name(s['date'])} because of the pain. Answer that first."
+
+
+def risks(c, changes):
+    """(a stop that nobody can overrule or None, the warnings that this change adds)."""
+    after, gone = [x["after"] for x in changes if x["after"]], {x["before"]["id"] for x in changes if x["before"]}
+    if stop := c.hold_blocks(after):
+        return stop[0]["evidence"], []
+    if why := pain_first(c, after):
+        return why, []
+    out = []
+    for wk in sorted({monday(x["date"]) for x in changes}):
+        now = [s for s in c.s.sessions(wk, add_days(wk, 6)) if s["status"] in ("planned", "done")]
+        new = [s for s in now if s["id"] not in gone] + [a for a in after if monday(a["date"]) == wk]
+        bad = lambda xs: [f for f in c.check_week(wk, [s for s in xs if s["status"] == "planned"]) if f["level"] in ("block", "warn")]
+        more = sum(s["minutes"] for s in new if s["kind"] in RUN_KINDS) > sum(s["minutes"] for s in now if s["kind"] in RUN_KINDS)
+        seen = bad(now)
+        out += [f for f in bad(new) if f["key"] not in {x["key"] for x in seen} or more and f["evidence"] not in {x["evidence"] for x in seen}]
+    return None, sorted(out, key=lambda f: f["level"] != "block")
+
+
+def warning(bad):
+    return {"title": "That carries a risk", "why": f"{bad[0]['title']}. {bad[0]['evidence']}", "risk": rules.RISK.get(bad[0]["key"], "It goes past a limit that keeps most runners healthy.")}
+
+
+def own(c, changes, title, sure=False, ask=False, better=None, keep=None):
+    """A change the runner makes. Nothing in the way: it's done. A limit in the way: they see the risk and decide. A stop stays a stop.
+
+    `ask` puts it in front of them as a before and after first, which is how it goes in chat. A brain can only ever ask.
+    """
+    stop, bad = risks(c, changes)
+    if stop:
+        return {"ok": False, "why": stop}
+    if ask:
+        drop_workouts(c)
+        w = bad and warning(bad)
+        pr = c.s.put_proposal({"kind": "change", "title": title, "reason": " ".join(x for x in (w["why"], w["risk"], better and better[0]) if x) if w else "Nothing stands in the way of this one.", "risk": bool(bad), "changes": changes, "flags": [], **({"keep": keep} if keep else {})})
+        return {"ok": True, "proposal": pr["id"], "risk": bool(bad)}
+    if bad and not sure:
+        return {"ok": False, "ask": {**warning(bad), **({"advice": better[0], "better": better[1]} if better else {})}}
+    left = c.apply(changes, "changed by you")
+    if keep:
+        keep_week(c, keep)
+    return {"ok": True, "text": f"{title}." + (f" {left[0]['sync_error']}" if left else "")}
+
+
+def keep_week(c, k):
+    """Remember a week's own target, so a later rebuild respects it."""
+    p = c.s.get("profile", {})
+    if p.get("goal"):
+        c.s.set("profile", {**p, "targets": {**{w: t for w, t in (p.get("targets") or {}).items() if w >= monday(c.today)}, k["week"]: {x: k[x] for x in ("km", "long", "from")}}})
+    c.s.set("season", [{**w, "km": k["km"], **({"long_km": k["long"]} if k["long"] else {})} if w["week"] == k["week"] else w for w in c.s.get("season", [])])
+
+
+SOFT = ("easy", "long", "recovery", "strides")
+
+
+def week_target(c, wk, km, long=None, sure=False, ask=False):
+    """This week or a later one gets the km the runner wants. The easy running and the long run stretch or shrink, and the hard sessions stay."""
+    first, last = max(wk, c.today), add_days(wk, 6)
+    todo = [s for s in c.s.sessions(first, last) if s["status"] == "planned" and s["kind"] in RUN_KINDS]
+    soft = [s for s in todo if s["kind"] in SOFT]
+    if (c.profile.get("goal") or {}).get("kind") == "start":
+        return {"ok": False, "why": "This plan goes by minutes. Open a session to change its length."}
+    if wk < monday(c.today) or not soft:
+        return {"ok": False, "why": "There's no easy running left in that week to change. Add a run on a free day instead."}
+    if not 3 <= km <= 250 or long and not 2 <= long <= min(km, 60):
+        return {"ok": False, "why": "Pick a week from 3 to 250 km, with a longest run that fits into it."}
+    done = (c.weeks().get(wk) or {}).get("km") or 0
+    fixed = done + sum(s["km"] for s in todo if s not in soft and not s.get("main"))
+    lead = max(soft, key=lambda s: (s["kind"] == "long", s["minutes"]))
+    shaped = lambda s, share: c.reshape(s, minutes=max(15, 5 * round(s["minutes"] * share / 5)))
+
+    def made(goal, lng):
+        out = {}
+        if lng:
+            out[lead["id"]] = c.reshape(lead, minutes=max(15, 5 * round(lng * lead["minutes"] / max(lead["km"], 1) / 5)))
+        rest = [s for s in soft if s["id"] not in out]
+        need = goal - fixed - sum(s["km"] for s in out.values())
+        share = max(need, 0) / max(sum(s["km"] for s in rest), .1)
+        out.update({s["id"]: shaped(s, share) for s in rest})
+        for _ in range(40):  # sessions come in steps of five minutes, so settle the last km one step at a time
+            gap = goal - fixed - sum(s["km"] for s in out.values())
+            ids = [s["id"] for s in rest if gap > 0 or out[s["id"]]["minutes"] > 15]
+            if abs(gap) < .5 or not ids:
+                break
+            x = min(ids, key=lambda i: out[i]["minutes"] * (1 if gap > 0 else -1))
+            out[x] = c.reshape(out[x], minutes=out[x]["minutes"] + (5 if gap > 0 else -5))
+        return out
+
+    new = made(km, long)
+    total = round(fixed + sum(s["km"] for s in new.values()), 1)
+    if abs(total - km) > max(3, .08 * km):
+        return {"ok": False, "why": f"The closest I get is {total:g} km, because {fixed:g} km are already run or belong to a hard session. Change those first."}
+    changes = lambda new_: [{"date": s["date"], "before": s, "after": new_[s["id"]]} for s in soft if new_[s["id"]]["minutes"] != s["minutes"]]
+    if not changes(new):
+        return {"ok": False, "why": f"That week already is about {total:g} km."}
+    hist, better = c.history(include_planned=True), None
+    name = "This week" if wk == monday(c.today) else "Next week" if wk == add_days(monday(c.today), 7) else f"The week of {D(wk).day} {D(wk):%B}"
+    before = max([(hist.get(add_days(wk, -7 * i)) or {}).get("km") or next((w["km"] for w in c.s.get("season", []) if w["week"] == add_days(wk, -7 * i)), 0) for i in (1, 2)])
+    if not sure and risks(c, changes(new))[1]:
+        now = fixed + sum(s["km"] for s in soft)
+        less = next((x for x in range(int(km) - 1, int(max(now, 3)), -1) if not risks(c, changes(made(x, None)))[1]), None)
+        better = (f"I'd go to {less} km and see how you feel.", {"label": f"Make it {less} km", "km": less, "long": None}) if less else (f"I'd leave it at {now:.0f} km.", None)
+    top = max(new.values(), key=lambda s: s["km"])
+    return own(c, changes(new), f"{name} is about {total:g} km", sure, ask, better, {"week": wk, "km": total, "long": top["km"], "from": round(before, 1)})
+
+
+CAN_BE = ("easy", "long", "recovery", "strides", "sub_t", "tempo", "intervals", "hills", "fartlek", "mp", "hm", "tenk", "strength")
+
+
+def edit(c, b, sure=False, ask=False):
+    """One session the way the runner wants it: another kind, length or repeats, a new one on a free day, or none."""
+    s, t = c.s.session(str(b.get("id") or "")), c.today
+    num = lambda k, lo, hi: b[k] if isinstance(b.get(k), (int, float)) and lo <= b[k] <= hi else None
+    if s and (s["status"] != "planned" or s["date"] < t or s["kind"] == "race"):
+        return {"ok": False, "why": "The race stays as it is." if s["kind"] == "race" else "That one is in the past, so there is nothing to change."}
+    day = s["date"] if s else str(b.get("date") or "")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", day) or not t <= day <= add_days(t, 365):
+        return {"ok": False, "why": "Pick a day from today on."}
+    if b.get("remove"):
+        return own(c, [{"date": day, "before": s, "after": None}], f"{s['title']} on {day_name(day)} is off the plan", True, ask) if s else {"ok": False, "why": "There is nothing on that day."}
+    kind = b.get("kind") or (s or {}).get("kind")
+    if kind not in CAN_BE and kind != "runwalk":
+        return {"ok": False, "why": "Pick what kind of session it should be."}
+    easy = c.profile.get("easy_pace_secs") or 390
+    km, reps, work, rest = num("km", 1, 80), num("reps", 1, 30), num("work_min", .25, 90), num("rest_min", 0, 20)
+    minutes = num("minutes", 10, 480) or km and max(10, round(km * easy / 60))
+    if kind in REP_KINDS or kind == "runwalk":
+        if not (reps and work):
+            return {"ok": False, "why": "Tell me how many repeats, and how long each one is."}
+        new = plan.make(c.profile, c.limits, day, kind, 0, int(reps), work, rest if rest is not None else 2, ends=(s.get("shape") or {}).get("ends") if s and kind == s["kind"] else None)
+    elif not minutes:
+        return {"ok": False, "why": "Tell me how long it should be, from 10 minutes up."}
+    elif s and kind == s["kind"] and s["origin"] == "runharness":
+        new = c.reshape(s, minutes=minutes)
+    else:
+        new = plan.make(c.profile, c.limits, day, kind, minutes)
+    same = s or next((x for x in c.s.sessions(day, day) if x["status"] in ("planned", "done") and (x["kind"] == "strength") == (kind == "strength") and x["kind"] != "rest"), None)
+    if same and same["status"] == "done":
+        return {"ok": False, "why": f"You already ran on {day_name(day)}. Pick another day."}
+    if same and same["kind"] == "race":
+        return {"ok": False, "why": f"{day_name(day)} is race day."}
+    if same:
+        new = {**new, "id": same["id"], "event_id": same.get("event_id"), "origin": same["origin"], "sync": same["sync"]}
+    change, better = [{"date": day, "before": same, "after": new}], None
+    if not sure and (bad := risks(c, change)[1]):
+        near = [d for i in range(7) if (d := add_days(monday(day), i)) >= t and d != day and not any(x["kind"] in RUN_KINDS and x["status"] in ("planned", "done") for x in c.s.sessions(d, d))]
+        if bad[0]["key"] == "beginner_run":
+            row = next((w for w in c.s.get("season", []) if w["week"] == monday(day)), {})
+            r, w, z = planner.STAGES[min(row.get("stage") or 0, 6)]
+            better = (f"I'd run and walk, like the rest of your week: {r} times {w:g} min of running.", {"label": "Make it a run-walk", "kind": "runwalk", "reps": r, "work_min": w, "rest_min": z})
+        elif bad[0]["key"] in ("stacked", "before_long") and not same and (d := next((d for d in sorted(near, key=lambda d: abs((D(d) - D(day)).days)) if not risks(c, [{"date": d, "before": None, "after": {**new, "date": d}}])[1]), None)):
+            better = (f"I'd do it on {day_name(d)}, with an easy day on both sides.", {"label": f"Put it on {day_name(d)}", "date": d})
+        elif kind in SOFT and (m := next((m for m in range(5 * int((new["minutes"] - 1) // 5), 15, -5) if not risks(c, [{**change[0], "after": c.reshape(new, minutes=m)}])[1]), None)):
+            better = (f"I'd keep it to {m} minutes.", {"label": f"Make it {m} min", "minutes": m, "km": None})
+        elif is_hard(new) and (m := next((m for m in range(min(5 * int(new["minutes"] // 5), 45), 15, -5) if not risks(c, [{**change[0], "after": plan.make(c.profile, c.limits, day, "easy", m)}])[1]), None)):
+            better = (f"I'd keep this day easy, {m} minutes, and do the hard one another day.", {"label": "Make it easy instead", "kind": "easy", "minutes": m})
+        elif not s:
+            better = ("I'd leave it out, or take another run off this week to make room.", None)
+    return own(c, change, f"{new['title']} on {day_name(day)}", sure, ask, better)
+
+
+def prefs(c, b):
+    """What the plan is built around: time on a normal day, what to avoid, terrain, strength days, experience."""
+    p, new = c.profile, {}
+    if "max_min" in b and (b["max_min"] is None or isinstance(b["max_min"], (int, float)) and 20 <= b["max_min"] <= 240):
+        new["max_min"] = b["max_min"]
+    if isinstance(b.get("avoid"), list):
+        new["avoid"] = [k for k in REP_KINDS if k in b["avoid"]]
+    if b.get("terrain") in ("", "flat", "treadmill", "trail"):
+        new["terrain"] = b["terrain"]
+    if isinstance(b.get("strength_days"), list):
+        new["strength_days"] = [d for d in WD if d in b["strength_days"]]
+    if b.get("level") in ("new", "regular", "experienced"):
+        new["level"] = b["level"]
+    new = {k: v for k, v in new.items() if v != p.get(k)}
+    if not new:
+        return {"ok": False, "why": "That's how it already is."}
+    return replan(c, "You changed what the plan is built around.", title="Your plan, the way you like it", **new)
+
+
 # ---------------------------------------------------------------- moving one session by hand
 def move(c, sid, to, sure=False):
     """Drag or tap to another day. A full day swaps. A move that breaks a rule warns first and names a better day."""
@@ -355,6 +608,8 @@ def move(c, sid, to, sure=False):
             return "stop", "taken"
         if h := c.hold_blocks(moved):
             return "stop", h[0]["evidence"]
+        if why := pain_first(c, moved):
+            return "stop", why
         around = [y for y in c.s.sessions(add_days(min(day, s["date"]), -2), add_days(max(day, s["date"]), 2)) if y["status"] in ("planned", "done")]
         ids, seen = {m["id"] for m in moved}, {f["evidence"] for f in rules.structure_flags(around)}
         new = [f for f in rules.structure_flags([y for y in around if y["id"] not in ids] + moved) if f["evidence"] not in seen]
@@ -387,7 +642,7 @@ def roll(c):
     if not g or c.s.get("rolled") == m:
         return
     c.s.set("rolled", m)
-    if g.get("since") and g["since"] >= m:
+    if (g.get("first") or g.get("since") or "") >= m:
         return
     season = c.s.get("season", [])
     last = next((w for w in season if w["week"] == add_days(m, -7)), None)
@@ -406,7 +661,7 @@ def roll(c):
             c.s.set("profile", {**c.s.get("profile", {}), "based_on_data": True})
         if out["ok"] and out["next"][0] and off_track and abs(out["next"][0]["km"] - out["next"][1]["km"]) >= 1:
             a, b = out["next"]
-            c.say((f"Last week was {ran:g} km instead of {last['km']:.0f}. " if ran < last["km"] else f"You ran {ran:g} km last week, more than the {last['km']:.0f} we planned. ") + f"So this week is {b['km']:.0f} km, not {a['km']:.0f}. " + ("I don't add missed km back." if ran < last["km"] else "Let it sink in first."), kind="note")
+            c.say((f"Last week was {ran:g} km instead of {last['km']:.0f} km. " if ran < last["km"] else f"You ran {ran:g} km last week, more than the {last['km']:.0f} km we planned. ") + f"So this week is {b['km']:.0f} km, not {a['km']:.0f} km. " + ("I don't add missed km back." if ran < last["km"] else "Let it sink in first."), kind="note")
     for s in lost:
         c.s.put_session({**s, "settled": True})
 
@@ -430,7 +685,7 @@ def race_over(c, race):
         return
     install(c, r["profile"], r["weeks"], "The race is done")
     n = planner.AFTER[planner.race_class(km)][0]
-    c.say(f"Your {race['name']} is behind you. Well done for getting there. Now {n} days with no running, then easy weeks. Muscles and joints need longer than you'd think, even when you feel fine. After that, you choose what's next.", kind="note")
+    c.say(f"Your {race['name']} is behind you. Well done for getting there. Now {n} days with no running, then easy weeks. Muscles and joints need longer than you'd think, even when you feel fine. Feeling flat or a bit lost after a big day is normal too. After that, you choose what's next.", kind="note")
 
 
 def whats_next(c):
@@ -456,11 +711,90 @@ def expected(c):
 
 
 # ---------------------------------------------------------------- one sentence, no brain needed
+WISH = r"\b(?:make|set|want|wanna|plan|change|swap|replace|raise|increase|bump|lower|reduce|drop|cut|let['’]?s|like|do|run|add|put|target|aim|give me|go|turn|peak|build)\b"
+KIND_WORDS = (("hm", r"\bhalf[- ]marathon (?:pace|effort)|\bhm pace"), ("mp", r"\bmarathon (?:pace|effort)|\bmp\b|\brace pace"), ("sub_t", r"\bthreshold|\bsub-?t\b|\blt2?\b"), ("tempo", r"\btempo"), ("hills", r"\bhills?\b"), ("fartlek", r"\bfartlek"),
+              ("intervals", r"\bintervals?\b|\bvo2|\btrack\b|\brepeats?\b|\breps\b"), ("strides", r"\bstrides"), ("recovery", r"\brecovery"), ("long", r"\blong(?:er|est)? run\b"), ("easy", r"\beasy\b"), ("strength", r"\bstrength|\bgym\b"))
+
+
+def day_in(t, today):
+    """The day a sentence names, from today on, or None."""
+    if re.search(r"\btoday\b|\btonight\b", t):
+        return today
+    if "tomorrow" in t:
+        return add_days(today, 1)
+    if not (m := re.search(r"\b(next )?(mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday|urday)?(?:['’]?s)?\b", t)):
+        return None
+    ahead = (["mon", "tue", "wed", "thu", "fri", "sat", "sun"].index(m[2]) - D(today).weekday()) % 7
+    return add_days(today, ahead + (7 if m[1] and add_days(today, ahead) <= add_days(monday(today), 6) else 0))
+
+
+UNWELL = r"\bunwell\b|\bvomit\w*|\bthr(?:ow|ew|own|owing) up\b|\bswollen\b|\bach(?:e|es|ing|y)\b|\bthrobb\w+|\bdizz\w+|\bnot (?:feel|feeling) (?:well|good|great|right)\b|\bfeel(?:ing)? (?:\w+ )?(?:rubbish|terrible|awful|crap|bad|rough|ill|sick)\b" \
+         r"|\bsprain\w*|\btwist\w*|\bpulled\b|\bstrain\w*|\bswell\w*|\bsoreness\b|\bcramp\w*|\blimp\w*|\bhobbl\w*|\binfection\b|\bcough\w*|\bnause\w*|\bdiarrh\w*|\btemperature\b|\bchills\b|\bheadache\w*|\bmigraine\w*|\billness\b"
+MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+
+
+def unwell(t):
+    """Pain, injury or illness anywhere in it. Matching too much is cheap: the sentence then goes on to the pain questions or the brain."""
+    return reason_in(t) in ("pain", "sick") or bool(rules.find_part(t)[0] or feedback.niggle(t) or re.search(UNWELL, t) or re.search(BELOW, t))
+
+
+def wished(c, t):
+    """What the runner wants to change about a week, the whole build or one session, in their own words. None when it isn't that clear."""
+    if t.rstrip().endswith("?") or not re.search(WISH, t) or re.search(r"\b(?:ran|did|was|were|have (?:run|done)|missed|skipped|hurts?|pain|not|can['’]?t|cannot|don['’]?t|won['’]?t|race)\b", t):
+        return None
+    if unwell(t) or reason_in(t) == "tired":  # health comes before a wish
+        return None
+    if re.search(r"\b(?:move|shift|swap|instead|from now on)\b|\bby \d|\d ?(?:km|k|miles?|mi|min\w*) (?:more|less|longer|shorter|to|from)\b", t) or re.search(r"\b\d{1,2}(?:st|nd|rd|th)? (?:of )?" + MONTH, t) \
+            or len(set(re.findall(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday|urday|s)?\b", t))) > 1:
+        return None  # another day, a date or "5 km more": not a plain new number
+    far = lambda n, u: round(float(n) * (1.609 if u and u.startswith("mi") and not u.startswith("min") or not u and c.profile["units"] == "mi" else 1), 1)
+    reps = re.search(r"\b(\d{1,2}) ?(?:x|×|\*|times) ?(\d+(?:[.,]\d+)?) ?(km|k|miles?|mi|min\w*|m|sec\w*|s)\b", t)
+    kms = re.search(r"\b(\d{1,3}(?:[.,]\d+)?) ?(km|k|kilomet\w+|miles?|mi)\b", t) if not reps else None
+    mins = re.search(r"\b(\d{2,3}) ?min", t) if not reps else None
+    km, day, kind = kms and far(kms[1].replace(",", "."), kms[2]), day_in(t, c.today), next((k for k, pat in KIND_WORDS if re.search(pat, t)), None)
+    if km and not day and re.search(r"\blongest (?:run|long run)\b", t):
+        return peak(c, long=km)
+    if km and not day and kind != "long" and (m := re.search(r"\b(this|next) week\b", t)):
+        return week_target(c, add_days(monday(c.today), 7 * (m[1] == "next")), km, ask=True)
+    if km and not day and re.search(r"\bweekly\b|\b(?:a|per|each|every) week\b|\bmileage\b|\bvolume\b|\bpeak\b", t):
+        return peak(c, km=km)
+    if not (day or kind == "long" and (km or mins)) or not (reps or km or mins or kind):
+        return None
+    if day and kind == "long" and not km and not mins:
+        return None
+    if not day:  # "make the long run 25 km"
+        s = next((x for x in c.coming(14) if x["kind"] == "long"), None)
+        return edit(c, {"id": s["id"], "km": km, "minutes": mins and int(mins[1])}, ask=True) if s else None
+    s = next((x for x in c.s.sessions(day, day) if x["status"] == "planned" and x["kind"] in RUN_KINDS), None)
+    b = {"id": s["id"] if s and kind != "strength" else None, "date": day, "kind": kind}
+    if reps:
+        n, unit = float(reps[2].replace(",", ".")), reps[3]
+        easy = c.profile.get("easy_pace_secs") or 390
+        dist = n / 1000 if unit == "m" else far(n, unit) if unit in ("km", "k") or unit.startswith("mi") and not unit.startswith("min") else None
+        work = dist * easy * .76 / 60 if dist else n / 60 if unit.startswith("s") else n
+        work = max(.5, round(work * 2) / 2)
+        b.update(kind=kind if kind in REP_KINDS else "intervals" if work <= 5.5 else "sub_t", reps=int(reps[1]), work_min=work, rest_min=2 if work > 1.5 else 1.5)
+        return edit(c, b, ask=True)
+    if kind in REP_KINDS:  # "hills on Thursday": a size that fits the week
+        q = planner.sized(kind, max((c.weeks().get(add_days(monday(day), -7)) or {}).get("minutes") or 0, 150), planner.ready({**c.profile, "goal": c.profile.get("goal") or {"kind": "general"}}), .3)
+        return edit(c, {**b, "reps": q[1], "work_min": q[2], "rest_min": q[3]}, ask=True) if q else None
+    if km or mins:
+        return edit(c, {**b, "kind": kind or (s["kind"] if s and s["kind"] in SOFT else "easy"), "km": km, "minutes": mins and int(mins[1])}, ask=True)
+    return edit(c, {**b, "minutes": min(s["minutes"], 60) if s else 40}, ask=True)
+
+
 def quick(c, text):
     """Everyday requests that code can read by itself. Returns True when it was handled."""
     t = text.lower()
     q = t.rstrip().endswith("?")
-    if m := re.search(r"\b(?:have|got|only|can i (?:do|run)|want to (?:do|run)) (?:only |about |just |for )?(\d{2,3}) ?min", t):
+    if r := not c.s.get("pain_hold") and wished(c, t):
+        if a := r.get("ask"):  # a peak that safe steps don't reach: the safe version to approve, and where to overrule it
+            r = peak(c, a["km"], a["long"], safe=True)
+            c.say(f"{a['why']} {a['risk']} {a['advice']} If you want yours anyway, go to Plan, Change my plan, Weekly distance.", kind="proposal" if r.get("proposal") else "note", **({"proposal": r["proposal"]} if r.get("proposal") else {}))
+        else:
+            c.say(r["why"] if not r["ok"] else "That carries a risk, so have a look before you decide." if r.get("risk") else "Here is what it changes.", kind="proposal" if r.get("proposal") else "note", **({"proposal": r["proposal"]} if r.get("proposal") else {}))
+        return True
+    if (m := re.search(r"\b(?:have|got|only|can i (?:do|run)|want to (?:do|run)) (?:only |about |just |for )?(\d{2,3}) ?min", t)) and not unwell(re.sub(r"\bsore legs\b|\blegs (?:are |feel )?(?:(?:still|just|a|bit|little|really|very|so|pretty|quite) )*sore\b|\bno pain\b|\bit['’]?s (?:\w+ )?cold\b|\bcold (?:outside|out|weather|today)\b", "", t)):  # sore legs get an easy one below
         state = "tired" if re.search(r"\btired\b|\bheavy\b|\bdead\b|\bsore\b|\bexhaust", t) else "fresh" if re.search(r"\bfresh\b|\bgood\b|\bgreat\b|\bfast\b", t) else "ok"
         workout_now(c, int(m[1]), state)
         return True

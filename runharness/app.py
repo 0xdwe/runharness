@@ -90,7 +90,7 @@ def create(coach, secrets, coros=None, demo=False, lan=None):
             except json.JSONDecodeError:
                 return JSONResponse({"error": "That wasn't valid JSON."}, 400)
             r = await run_in_threadpool(fn, req, body if isinstance(body, dict) else {})
-            if not isinstance(r, Response) and req.url.path != "/api/settings" and (r.get("units") if isinstance(r, dict) else None or coach.profile["units"]) == "mi":
+            if not isinstance(r, Response) and req.url.path != "/api/settings" and ((r.get("units") if isinstance(r, dict) else None) or coach.profile["units"]) == "mi":
                 r = views.miles(r)
             return r if isinstance(r, Response) else JSONResponse(r)
         return handler
@@ -157,13 +157,20 @@ def create(coach, secrets, coros=None, demo=False, lan=None):
         if act == "dials" and isinstance(arg.get("dials"), dict):
             new = {k: max(-2, min(2, int(arg["dials"].get(k) or 0))) for k in ("volume", "difficulty")}
             return reply(life.replan(coach, "You turned the dials.", title="Your plan on the new dials", dials=new) if coach.profile.get("goal") else NO_GOAL)
+        if act == "peak":
+            return reply(life.peak(coach, km_of(arg.get("km")), km_of(arg.get("long")), bool(arg.get("sure")), bool(arg.get("safe"))))
+        if act == "week_km" and km_of(arg.get("km")):
+            return reply(life.week_target(coach, monday(day(arg.get("week"))), km_of(arg["km"]), km_of(arg.get("long")), bool(arg.get("sure"))))
+        if act == "edit":
+            return reply(life.edit(coach, {**arg, "km": km_of(arg.get("km"))}, bool(arg.get("sure"))))
+        if act == "prefs":
+            return reply(life.prefs(coach, arg) if coach.profile.get("goal") else NO_GOAL)
         if act == "race_date":
             return reply(life.race_date(coach, day(arg.get("date"))))
         if act == "tuneup" and isinstance(arg.get("km"), (int, float)) and 3 <= arg["km"] <= 42.2:
             return reply(life.tuneup(coach, arg["km"], day(arg.get("date")), str(arg.get("name") or "")[:60]))
         if act == "move":
-            r = life.move(coach, str(arg.get("id") or ""), str(arg.get("to") or ""), bool(arg.get("sure")))
-            return JSONResponse(r)
+            return life.move(coach, str(arg.get("id") or ""), str(arg.get("to") or ""), bool(arg.get("sure")))
         if act == "stop_flow":
             coach.set_flow(None)
             coach.say("Okay, we'll leave it there. What you told me is saved.")
@@ -192,11 +199,15 @@ def create(coach, secrets, coros=None, demo=False, lan=None):
         except ValueError:
             return "1970-01-01"
 
+    def km_of(x):
+        """A distance the runner typed, in km."""
+        return round(x * (1.609 if coach.profile["units"] == "mi" else 1), 1) if isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 else None
+
     def reply(r):
         """A rebuilt plan goes back as a before and after to approve, or as the reason why not."""
         if r.get("proposal"):
             r = {**r, "proposal": views.proposal(s.proposal(r["proposal"]), coach)}
-        return JSONResponse(views.miles(r) if coach.profile["units"] == "mi" else r, 200 if r["ok"] else 409)
+        return JSONResponse(views.miles(r) if coach.profile["units"] == "mi" else r, 200 if r["ok"] or r.get("ask") else 409)
 
     def begin(req, b):
         if req.method == "GET":
@@ -223,7 +234,8 @@ def create(coach, secrets, coros=None, demo=False, lan=None):
         return {**views.week(coach, m), "row": next((w for w in s.get("season", []) if w["week"] == m), None)}
 
     def decide(req, b):
-        r = (coach.approve if req.path_params["what"] == "approve" else coach.reject)(req.path_params["pid"])
+        what, pid = req.path_params["what"], req.path_params["pid"]
+        r = coach.approve(pid, sure=what == "anyway") if what in ("approve", "anyway") else coach.reject(pid)
         return JSONResponse(r, 200 if r["ok"] else 409)
 
     def save(req, b):
@@ -242,7 +254,13 @@ def create(coach, secrets, coros=None, demo=False, lan=None):
             p, err = clean_profile(b["profile"], coach.profile)
             if err:
                 return JSONResponse({"error": err}, 400)
+            old = coach.profile
             s.set("profile", {**s.get("profile", {}), **p})
+            for k in ("why", "block", "injuries", "climate"):  # only new words: an old entry must not stop training again after a doctor's yes
+                if p.get(k) and not s.get("hold") and (hits := rules.red_flags(rules.added(p[k], old.get(k)))):
+                    with coach.lock:
+                        s.say("me", p[k])
+                        coach.medical_stop(p[k], hits, settings=True)
         if "brain" in b:
             k = b["brain"].get("kind")
             if k not in brain.KINDS and not (demo and k == "demo"):
@@ -378,7 +396,7 @@ def clean_profile(b, old):
         out["long_day"] = long if long in days else days[-1]
     if "strength_days" in b:
         out["strength_days"] = [d for d in plan.WD if d in b["strength_days"]]
-    for k in ("injuries", "climate", "devices", "history"):
+    for k in ("injuries", "climate", "devices", "history", "why", "block"):
         if k in b:
             out[k] = str(b[k])[:500]
     if "goals" in b:
