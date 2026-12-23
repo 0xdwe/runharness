@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.pytest_cache/
+*.db
+*.db-*
+.env
+api_key
+inputs/
+exports/
+.runharness/
+dist/
+graphify-out/
+
+# Yours alone: training files, exports and private notes never belong in the repository
+*.fit
+*.tcx
+*.gpx
+runharness-*.json
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/*.lock

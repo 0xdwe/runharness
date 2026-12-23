@@ -1,0 +1,41 @@
+[project]
+name = "runharness"
+version = "0.1.0"
+description = "Your own running coach, on your own computer, with the AI you choose"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2,<3",
+    "httpx",
+    "starlette",
+    "uvicorn",
+    "keyring",
+    "jsonschema",
+]
+
+[project.scripts]
+runharness = "runharness.__main__:main"
+
+# Garmin's own licence, not an open one, so it is optional. `uv run` in a clone installs it through the dev group.
+[project.optional-dependencies]
+fit = ["garmin-fit-sdk"]
+
+[project.urls]
+Homepage = "https://github.com/0xdwe/runharness"
+Issues = "https://github.com/0xdwe/runharness/issues"
+
+[dependency-groups]
+dev = ["pytest", "garmin-fit-sdk"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["runharness"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

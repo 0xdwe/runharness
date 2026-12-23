@@ -1,0 +1,4 @@
+{"version": "0.0.1", "configurations": [
+  {"name": "demo", "runtimeExecutable": "uv", "runtimeArgs": ["run", "runharness", "--demo", "--no-browser", "--port", "8770"], "port": 8770},
+  {"name": "demo-new", "runtimeExecutable": "uv", "runtimeArgs": ["run", "runharness", "--demo", "new", "--no-browser", "--port", "8771"], "port": 8771}
+]}

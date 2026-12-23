@@ -1,0 +1,23 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Remove keys, health details and training data you don't want to share. Never attach your `~/.runharness` folder or an export.
+        If you can, check whether it also happens with `uv run runharness --demo`.
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to see it
+  - type: input
+    attributes:
+      label: Your system and the AI you use
+      placeholder: macOS 27, Claude Code
+    validations:
+      required: true
