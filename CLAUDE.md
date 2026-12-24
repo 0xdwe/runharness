@@ -174,6 +174,7 @@ clipped or overlapping at 390 px wide or in a full browser window.
 ## Testing rules
 
 - Run the tests for what you changed, once. Run the full suite once at the end.
+- Interface, view, API or coaching-flow work is not done until the `verify` skill passes and you have looked at its screenshots.
 - The scenarios run with one command, on demo data and a scripted fake brain: (1) one-sentence feedback saved in full, no
   repeated questions; (2) 34.0 → 39.5 km blocked; (3) same shin pain 3 runs → 2 days off proposed; (4) sharp pain acts at once;
   (5) red flag beats any brain; (6) two overtraining signs for days → easy only; (7) recovery 68.75 go / 50 easy; (8) HRV
@@ -184,7 +185,7 @@ clipped or overlapping at 390 px wide or in a full browser window.
   is never made up; (20) switching goals keeps history and asks first; (21) race, recovery, next goal; (22) a reckless brain is
   overruled; (23) clearance before a plan; (24) a marathon plan from before is untouched; (25) joining in the middle of training; (26) a risky goal is a warning, a health stop
   isn't; (27) own weeks, peaks and workouts; (28) pain and medical stops beat "do it anyway"; (29) a wish in chat becomes a proposal;
-  (30) a question or a story changes nothing.
+  (30) a question or a story changes nothing; (31) what was said in the start counts; (32) typed answers are read or asked again.
 - After a change in `planner.py` or `rules.py`, run the sweep. The target is zero failed.
 - Tests never touch the real keychain, the real calendar or the network.
 - Say what was tested only with fakes.
