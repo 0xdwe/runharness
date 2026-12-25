@@ -35,6 +35,7 @@ AGE = r"\b(?:i am|i['’]?m) (?:only |just )?(\d{1,2})(?=\W*$|[.,;!](?!\d)| (?:a
 TRAINING = (r"\balready (?:training|in training|on a plan)\b|(?<!not )(?<!n['’]t )\bbeen training (?:for|since)\b|\bweek \d+ of (?:my|the|a|\d)|\b\d+ weeks? in(?:to (?:my|the|a) (?:[\w-]+ ){0,3}(?:plan|training|block|build)\b|\W*$)|"
             r"\b(?:halfway|middle of) (?:through )?(?:my|the|a) (?:[\w-]+ ){0,3}(?:plan|training|block|build)\b|\bcontinue my (?:[\w-]+ ){0,3}(?:plan|training)\b")
 NOTHING = r"\W*(?:no|none|nope|nothing(?: really)?|never|not really|n/?a|skip)\W*"
+STRENGTH = r"strength|\bgym\b|weights|\blift|pilates"
 CLEARANCE = {"heart": ("Let's get you cleared first.", "With a heart condition or symptoms like chest pain, fainting or dizziness, a doctor has to look at it before you train. Ask what kind of exercise is safe for you, and how hard. Your answers stay here until then."),
              "metabolic": ("Let's get you cleared first.", "Running can be a good idea with diabetes or kidney disease, but it can change what your body and your medicine need. Ask your doctor how hard you can go and what to watch for. Your answers stay here until then."),
              "birth": ("Let's get you cleared first.", "Running asks a lot of a body that is pregnant or has recently given birth. Most guidance says to wait at least 12 weeks after birth, and to see a doctor, midwife or pelvic-health physio before you run. Your answers stay here until then."),
@@ -76,6 +77,9 @@ def date_in(t, today):
                 return None
             if year or d >= now:
                 return d.isoformat()
+    m = re.search(r"(?<![\d./])(?!24/7\b)(\d{1,2})(?:/(\d{1,2})(?:/(\d{4}))?|\.(\d{1,2})\.(\d{4}))(?![\d/])", t)  # 18/04/2027, 21.02.2027. Asked about when day and month could be swapped
+    if m and (a := int(m[1])) and (b := int(m[2] or m[4])) and (a > 12) != (b > 12) and (d := on(max(a, b), min(a, b), m[3] or m[5])):
+        return d, None
     m = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? {MON}\b\.?,?(?: (\d{{4}}))?", t) or None
     if m and (d := on(int(m[1]), MONTHS.index(m[2][:3]) + 1, m[3])):
         return d, None
@@ -93,6 +97,22 @@ def date_in(t, today):
         i = {"spring": 3, "summer": 6, "autumn": 9, "fall": 9, "winter": 12, "christmas": 12, "new year": 1}[m[1]]
         return None, f"{now.year + (i <= now.month)}-{i:02d}"
     return None, None
+
+
+def minutes_in(t):
+    """How long, in minutes: "45", "1h15", "1:15", "half an hour", "an hour and a half". None when it doesn't say."""
+    t = re.sub(r"\b(one|two|three|four|five|six|seven)\b", lambda m: str(NUM[m[1]]), t)
+    if re.search(r"\bhalf an hour\b|\bhalf hour\b", t):
+        return 30
+    if m := re.search(r"\b(\d):([0-5]\d)\b|\b(\d) ?h(?:ours?|rs?)?(?: and)? ?([0-5]\d)\b", t):
+        return int(m[1] or m[3]) * 60 + int(m[2] or m[4])
+    if m := re.search(r"\b(\d+(?:\.\d+)?|an?) ?(?:hours?|hrs?|h)\b( and a half)?", t):
+        return round((1 if m[1][0] == "a" else float(m[1])) * 60) + 30 * bool(m[2])
+    if re.search(r"\bsec(?:ond)?s?\b", t):
+        return 0
+    if m := re.search(r"\b(\d{1,3})\b(?! ?(?:k|km|mi|miles?|m|met\w+)\b)", t):
+        return int(m[1])
+    return 1 if re.search(r"\ba min(?:ute)?\b", t) else None
 
 
 def time_in(t, km):
@@ -204,10 +224,10 @@ Q = {  # key: (question, one line of help, ui, chips, placeholder)
     "date": ("When is the race?", "No date yet? Pick when you'd like to be ready.", "date", [], ""),
     "training": ("Are you already training for it?", "Then we carry on from where you are, and don't start over.", "chips", ["Yes, I'm in the middle of it", "No, I'm starting now"], ""),
     "past": ("What did you run in the last four weeks?", "Fix anything that's wrong or missing. A rough number is fine.", "past", [], ""),
-    "health": ("Does any of this apply to you?", "I ask everyone. It decides whether a plan is safe right now.", "chips", list(HEALTH), ""),
+    "health": ("Does any of this apply to you?", "I ask everyone. It decides whether a plan is safe right now.", "chips", list(HEALTH), "Or in your own words"),
     "km": ("About how far do you run in a normal week right now?", "Be honest, not ambitious. A plan that starts too high is the quickest way to get hurt.", "number", ["I don't run yet", "Under 10 km", "About 15 km", "About 25 km", "About 40 km"], "Or a number"),
-    "can_run": ("How long can you run without stopping?", "Slowly counts. A guess is fine.", "chips", ["Not at all yet", "About 1 minute", "About 5 minutes", "About 10 minutes", "20 minutes or more"], ""),
-    "level": ("How long have you been running?", "It tells me how much your legs are used to.", "chips", ["Less than a year", "1 to 3 years", "More than 3 years"], ""),
+    "can_run": ("How long can you run without stopping?", "Slowly counts. A guess is fine.", "chips", ["Not at all yet", "About 1 minute", "About 5 minutes", "About 10 minutes", "20 minutes or more"], "Or a number of minutes"),
+    "level": ("How long have you been running?", "It tells me how much your legs are used to.", "chips", ["Less than a year", "1 to 3 years", "More than 3 years"], "Or a number of years"),
     "aim": ("What would make you happy on race day?", "", "chips", ["Finishing well", "Getting faster"], "Or a time, like 52:00"),
     "best": ("Have you raced or timed yourself in the last few months?", "It gives your sessions the right pace. Without it, you go by effort.", "chips", ["No"], "Like 5K in 26:30"),
     "focus": ("What matters most to you?", "", "chips", ["Endurance", "Speed", "A steady habit", "Variety"], ""),
@@ -217,10 +237,11 @@ Q = {  # key: (question, one line of help, ui, chips, placeholder)
     "before_km": ("How far did you run in a normal week before that?", "", "number", ["Under 10 km", "About 20 km", "About 30 km", "About 50 km"], "Or a number"),
     "race_done": ("When was the race?", "", "date", [], ""),
     "days": ("Which days can you run?", "Pick every day that could work. I won't use them all if you don't need them.", "days", [], ""),
-    "max_min": ("How much time do you have on a normal day?", "One run a week can take a bit longer.", "chips", ["30 minutes", "45 minutes", "1 hour", "No limit"], ""),
+    "max_min": ("How much time do you have on a normal day?", "One run a week can take a bit longer.", "chips", ["30 minutes", "45 minutes", "1 hour", "No limit"], "Or your own, like 1h15"),
     "extras": ("Anything else I should plan around?", "Pick what fits, or say it in your own words.", "multi", ["Strength training", "I dislike intervals", "Only flat roads", "Treadmill", "Trails"], "In your own words"),
     "block": ("What usually gets in the way of running?", "Then we have an answer ready before it happens.", "chips", ["Not enough time", "Motivation", "Tiredness", "Aches and pains", "The weather", "Nothing really"], "In your own words"),
     "why": ("Why does running matter to you?", "On a hard day, I'll remind you. Skip it if you like.", "chips", ["My health", "Time for myself", "To see what I can do", "To run with others", "Skip"], "In your own words"),
+    "away": ("How should I plan those days?", "", "chips", ["No running", "Easy only", "Normal"], ""),
     "strength_days": ("Which days do you do strength work?", "I keep it away from the day before your long run.", "days", [], ""),
 }
 
@@ -242,7 +263,7 @@ def needed(c, st):
            ("km", k in ("race", "general", "maintain", "recover") and km is None and not data), ("weeks_off", k == "comeback" and g.get("weeks_off") is None and not data), ("before_km", k == "comeback" and g.get("before_km") is None and not data),
            ("can_run", (k == "start" or small and k != "comeback") and "can_run" not in g and k != "recover"), ("level", k in ("race", "general", "maintain", "comeback") and "level" not in d and not small),
            ("focus", k == "general" and not g.get("focus") and not small), ("aim", race_like and not g.get("aim") and not small), ("best", race_like and g.get("aim") == "faster" and not small and "best" not in d and not c.profile.get("threshold_pace_secs")),
-           ("days", not d.get("days")), ("max_min", "max_min" not in d), ("extras", "extras" not in d), ("strength_days", d.get("strength") and "strength_days" not in d), ("block", "block" not in d), ("why", "why" not in d)]
+           ("days", not d.get("days")), ("max_min", "max_min" not in d), ("extras", "extras" not in d), ("away", d.get("window") and "away" not in d), ("strength_days", d.get("strength") and "strength_days" not in d), ("block", "block" not in d), ("why", "why" not in d)]
     return [q for q, open_ in ask if open_]
 
 
@@ -284,9 +305,11 @@ def answer(c, st, key, text, picked):
     elif key == "health":
         hit = HEALTH.get(t, "?")
         if hit == "?":
-            hit = None if NONE.match(t) else next((k for k, pat in CLEAR.items() if re.search(pat, low)), "injury" if re.search(r"injur|hurt|pain|sore", low) else "?")
+            own = re.sub(OTHERS, "", t, flags=re.I)  # "no, but ..." is not a no, so what they do have is read first
+            hit = next((k for k, pat in CLEAR.items() if rules.asserted(own, pat)), None) or ("young" if (m := re.search(AGE, low)) and int(m[1]) < 18 else "old" if re.search(r"\bold (?:\w+ )?injury\b", low) else "injury" if rules.asserted(own, r"injur|hurt|pain|sore") else None if re.fullmatch(NOTHING, low) else "?")
         if hit == "?":
-            return "I need a clear answer on this one. Pick the closest."
+            d["told"] = t[:200]
+            return "That isn't on my list, so I can't judge it. If a doctor told you to be careful with exercise, ask them first. If not, pick “None of these”. I keep what you wrote."
         if hit in CLEARANCE:
             d["clear"] = hit
         elif hit == "young":
@@ -303,9 +326,16 @@ def answer(c, st, key, text, picked):
         else:
             g["before_km"] = v
     elif key == "can_run":
-        g["can_run"] = 0 if NONE.match(t) or "not at all" in low else int(nums[0]) if nums else 0
+        n = 0 if (NONE.match(t) or "not at all" in low) and not nums else minutes_in(low)
+        if n is None:
+            return "A number of minutes is enough, like 3."
+        g["can_run"] = n
     elif key == "level":
-        d["level"] = "new" if "less" in low or "new" in low else "experienced" if "more than 3" in low or nums and nums[-1] > 3 else "regular"
+        since = re.search(r"\bsince (\d{4})\b", low)
+        years = [D(c.today).year - int(since[1])] if since else nums or [NUM[w] for w in low.split() if w in NUM] or [1] * bool(re.search(r"\ba year\b", low))
+        if not years and not re.search(r"\bnew\b|month|week", low):
+            return "A rough number of years is enough, like 2."
+        d["level"] = "new" if "less" in low or re.search(r"\bnew\b|week", low) or "month" in low and (not years or years[-1] < 12) else "experienced" if "more than 3" in low or "month" not in low and years[-1] > 3 or years[-1] > 36 else "regular"
     elif key == "aim":
         secs = time_in(low, g.get("km"))
         if not secs and not re.search(r"finish|fast|time|pb|pr\b", low):
@@ -345,14 +375,24 @@ def answer(c, st, key, text, picked):
         if (m := re.search(AGE, low)) and int(m[1]) < 18:
             d["age"] = 17
     elif key == "max_min":
-        n = int(nums[0]) if nums else 0
-        d["max_min"] = None if not n else 60 * n if n <= 3 else n
+        n = None if re.search(r"\bno limit\b|\bunlimited\b", low) else minutes_in(low) or 0
+        if n is not None and n < 20:
+            return "Give me a time of at least 20 minutes, like 45 or 1h15."
+        d["max_min"] = n
     elif key == "extras":
         _, more = read(t, c.today)
-        d["strength"] = bool(re.search(r"strength|gym|weights|lift", low))
+        gym = [x for x in re.split(r"[.;,\n]| and (?=i\b|i['’]|my\b|on (?:holiday|vacation))", low) if re.search(STRENGTH, x)]
+        d["strength"] = bool(gym)
+        d.pop("strength_days", None), d.pop("window", None), d.pop("away", None)
+        if (on := days_in(" ".join(gym))) and on == days_in(low) and d.get("long_day") and all((WD.index(x) + 1) % 7 != WD.index(d["long_day"]) for x in on):
+            d["strength_days"] = on  # they said which days, so it isn't asked
+        if re.search(life.AWAY_WORDS, low) and (w := life.window(low, c.today)) and w[1] >= c.today and (D(w[1]) - D(w[0])).days <= 60:
+            d["window"] = list(w)
         d["avoid"] = list(dict.fromkeys((d.get("avoid") or []) + more.get("avoid", []) + (["intervals", "tenk", "sub_t"] if "dislike intervals" in low else [])))
         d["terrain"] = more.get("terrain") or d.get("terrain") or ""
         d["extras"] = t[:300]
+    elif key == "away":
+        d["away"] = [] if "normal" in low else [{"from": d["window"][0], "to": d["window"][1], "mode": "easy" if "easy" in low else "none"}]
     healed = g.get("kind") == "comeback" and d.get("cleared") and not re.search(r"\bhurts\b|\binjured\b|\bis (?:sore|swollen)\b", low)  # cleared for this one already
     if key in ("why", "block", "extras") and (hit := read(t, c.today)[1].get("clear")) and f"({hit})" not in str(d.get("health")) \
             and not (hit == "injury" and healed) and (hit != "birth" or re.search(OWN_BIRTH, re.sub(OTHERS, "", low))):
@@ -371,7 +411,7 @@ def fresh(c):
     p, saved, d = c.profile, c.s.get("profile", {}), {}
     if p["onboarded"]:
         d = {k: saved.get(k) for k in ("days", "long_day", "max_min", "avoid", "terrain", "strength_days", "injury_prone", "level", "best", "why", "block") if k in saved}
-        d.update(extras="", units=p["units"])  # health is asked again for every new plan: it can change
+        d.update(extras=saved.get("extras") or "", units=p["units"])  # health is asked again for every new plan: it can change
         d.setdefault("max_min", None)
     base = planner.baseline(c.weeks(), c.today, life.first_monday(c), p.get("easy_pace_secs") or 390)
     return {"screen": "goal", "goal": {}, "d": d, "path": [], "data": {"km": base["km"], "usual": base["usual_km"], "off": base["off_weeks"]} if base["source"] == "data" else None, "dials": {"volume": 0, "difficulty": 0}, "switch": p["onboarded"]}
@@ -534,6 +574,9 @@ def ask_brain(c, text, g, d):
 def profile_of(c, st):
     p, g, d = c.profile, dict(st["goal"]), st["d"]
     out = {**p, "goal": g, "onboarded": True, "dials": st["dials"], **{k: d[k] for k in ("days", "long_day", "max_min", "avoid", "terrain", "strength_days", "injury_prone", "health", "units", "level", "best", "why", "block") if d.get(k) is not None or k == "max_min"}}
+    out["extras"] = " / ".join(x for x in (d.get("told"), d.get("extras")) if x)
+    if d.get("away"):
+        out["away"] = [a for a in p.get("away") or [] if a["to"] < d["window"][0] or a["from"] > d["window"][1]] + d["away"]
     small = g["kind"] == "start" or (d.get("km") if d.get("km") is not None else 99) < 5
     if small and not st.get("data"):
         out["level"] = "starting"
@@ -594,7 +637,7 @@ def personalise(c):
     most = planner.most_hard(planner.ready(p))
     free = [d for d in p["days"] if d != p["long_day"] and not near(d, p["long_day"])]
     allowed = [[d] for d in free] * bool(most) + [[a, b] for i, a in enumerate(free) for b in free[i + 1:] if not near(a, b)] * (most > 1)
-    facts = {"today": c.today, "goal": planner.goal_line(r["goal"]), "in_their_words": st.get("said"), "runner": {k: p.get(k) for k in ("level", "days", "long_day", "max_min", "avoid", "terrain", "strength_days", "injury_prone", "why", "block")}, "starts_from_km": r["km"],
+    facts = {"today": c.today, "goal": planner.goal_line(r["goal"]), "in_their_words": st.get("said"), "runner": {k: p.get(k) for k in ("level", "days", "long_day", "max_min", "avoid", "terrain", "strength_days", "injury_prone", "why", "block", "extras", "away")}, "starts_from_km": r["km"],
              "reasons": r["why"], "weeks": [{"week": i + 1, "phase": w["phase"], "km": w["km"], "minutes": w["minutes"], "long_run_min": w["long_min"], "lighter": w["down"], "sessions": [s["title"] for s in w["sessions"]]} for i, w in enumerate(r["weeks"])],
              "limits": {"weekly_increase_pct": c.limits["week_up_normal"], "most_hard_days_a_week": most, "hard_days_must_be_one_of": allowed, "easy_running_at_least_pct": planner.easy_floor(p, "Build")}}
 
@@ -668,6 +711,8 @@ def view(c):
         done = len(st["path"])
         if k == "date" and st["goal"].get("month"):
             text = f"Which day in {date.fromisoformat(st['goal']['month'] + '-01'):%B}?"
+        if k == "away":
+            text = f"{life.span(*st['d']['window'])}: how should I plan those days?"
         if k == "days" and st["d"].get("n_days"):
             text = f"Which {st['d']['n_days']} days suit you?"
         if k == "extras" and st["goal"]["kind"] == "start":  # no words that a beginner has to look up
@@ -678,17 +723,26 @@ def view(c):
         if k == "past":
             state = (c.s.get("sync", {}).get("intervals") or {})
             told = st["d"].get("past") or {}
-            out["question"].update(past=[{**w, **({"km": told[w["week"]]["km"], "long": told[w["week"]]["longest_km"]} if w["week"] in told else {})} for w in past_weeks(c)], linked=bool(c.hub()), missing=state.get("note") or "")
+            seen, said = past_weeks(c), st["d"].get("km")
+            if said and not told and not any(w["km"] for w in seen):  # they gave a number already. It is a start, and theirs to correct
+                seen = [{**w, "km": said} for w in seen]
+                out["question"]["told"] = f"You said about {said:g} km a week, so I put that in. Change the weeks that were different."
+            out["question"].update(past=[{**w, **({"km": told[w["week"]]["km"], "long": told[w["week"]]["longest_km"]} if w["week"] in told else {})} for w in seen], linked=bool(c.hub()), missing=state.get("note") or "")
         out["step"] = [done + 1, done + len(needed(c, st))]
     elif out["screen"] in ("clearance", "adults"):
         title, text = CLEARANCE[st["d"]["clear"]] if out["screen"] == "clearance" else ("RunHarness is for adults for now.", "Growing bodies need a different plan than I can make. A coach at a local club is a much better start.")
         out["clearance"] = {"title": title, "text": text, "can_continue": out["screen"] == "clearance"}
     elif out["screen"] == "declined":
         r = st["result"]
-        out["declined"] = {"why": r["why"], "risk": r.get("risk"), "can": bool(r.get("can")), "training": st["goal"].get("kind") == "race" and not st["d"].get("training"), "goal": planner.goal_line(st["goal"]), **{k: r.get(k) and {x: r[k].get(x) for x in ("label", "why")} for k in ("better", "other")}}
+        out["declined"] = {"why": r["why"], "risk": r.get("risk"), "can": bool(r.get("can")), "training": st["goal"].get("kind") == "race" and not st["d"].get("training") and not (r.get("target") and st["goal"]["km"] < 30), "goal": planner.goal_line(st["goal"]), **{k: r.get(k) and {x: r[k].get(x) for x in ("label", "why")} for k in ("better", "other")}}
     elif out["screen"] == "preview":
         out["plan"] = preview(c, st)
     return out
+
+
+def avoided(d):
+    """The kinds of session they don't want, in words."""
+    return [name for name, k in (("intervals", "intervals"), ("hills", "hills"), ("tempo runs", "tempo")) if k in (d.get("avoid") or [])]
 
 
 def suggested(st):
@@ -705,7 +759,10 @@ def preview(c, st):
     top = max(normal, key=lambda w: w["km"])
     minutes = g["kind"] == "start"
     old = c.profile if st.get("switch") else None
-    return {"line": planner.goal_line(g), "why": r["why"], "answer": life.if_then(st["d"].get("block")), "note": st.get("note"), "kept": st.get("kept"), "by": st.get("by"), "metric": "minutes" if minutes else "km", "starts": planner.long_name(r["start"]), "rolling": g["kind"] in ("general", "maintain"),
+    d = st["d"]
+    words = r["profile"].get("extras")
+    used = [f"Strength on {', '.join(d.get('strength_days') or [])}"] * bool(d.get("strength_days")) + [f"{life.span(a['from'], a['to'])}: {life.AWAY[a['mode']]}" for a in d.get("away") or []] + [f"No {' or '.join(avoided(d))}"] * bool(avoided(d)) + [f"Mostly {d.get('terrain')}"] * bool(d.get("terrain"))
+    return {"line": planner.goal_line(g), "told": {"words": words, "used": used} if words else None, "why": r["why"], "answer": life.if_then(st["d"].get("block")), "note": st.get("note"), "kept": st.get("kept"), "by": st.get("by"), "metric": "minutes" if minutes else "km", "starts": planner.long_name(r["start"]), "rolling": g["kind"] in ("general", "maintain"),
             "weeks": [{k: w.get(k) for k in ("week", "phase", "km", "minutes", "long_km", "long_min", "down", "race", "off")} for w in ws],
             "typical": {"n": ws.index(typical) + 1, "km": typical["km"], "minutes": typical["minutes"], "days": [{"day": WD[i], "items": [{"title": s["title"], "kind": s["kind"], "minutes": s["minutes"], "km": s["km"], "hard": rules.is_hard(s), "purpose": s["note"], "feel": s.get("feel")} for s in typical["sessions"] if s["date"] == add_days(typical["week"], i)]} for i in range(7)]},
             "longest": {"km": long["long_km"], "minutes": long["long_min"], "week": ws.index(long) + 1}, "biggest": {"km": top["km"], "minutes": top["minutes"], "week": ws.index(top) + 1},

@@ -123,13 +123,18 @@ class Coach:
         return status
 
     def _sync_hub(self):
-        hub, t = self.hub(), self.today
+        hub, t, p = self.hub(), self.today, self.profile
+        if not p["onboarded"] and p["thresholds_from"] in ("estimated", "Intervals.icu") and (z := hub.thresholds()).get("lthr"):  # the runner's own zones count from the first run, not from the first plan
+            self.s.set("profile", {**self.s.get("profile", {}), "lthr": z["lthr"], "max_hr": z.get("max_hr") or round(z["lthr"] / .9), "thresholds_from": "Intervals.icu"})
         since = add_days(t, -10 if self.s.runs() else -70)
         runs, stubs = hub.runs(since, t)
         for r in runs:
             run, state = self.s.add_run({k: v for k, v in r.items() if k != "ext"}, "intervals", r["ext"])
             if not run.get("detail") and run["start"][:10] >= add_days(t, -45):
                 self.s.put_run({**run, **{k: v for k, v in hub.detail(r["ext"]).items() if v}, "detail": True})
+        for r in self.s.runs():  # Intervals.icu leaves drift out for many runs, so it is worked out here
+            if r.get("decoupling") is None and r.get("series") and (r.get("secs") or 0) >= 2400 and (d := calc.halves_drift(r["series"])) is not None:
+                self.s.put_run({**r, "decoupling": d})
         for day, fields in hub.wellness(add_days(t, -70 if not self.s.wellness() else -10), t):
             self.s.add_wellness(day, fields, "intervals")
         self._sync_events(hub.events(monday(t), add_days(t, 28)), monday(t), add_days(t, 28))
@@ -647,7 +652,7 @@ class Coach:
     def person(self):
         """Who this runner is, so that advice fits them and not just their numbers."""
         p, g = self.profile, self.profile.get("goal")
-        return {k: v for k, v in {"goal": g and planner.goal_line(g), "experience": p.get("level"), "why_they_run": p.get("why"), "what_gets_in_the_way": p.get("block"), "agreed_answer_to_that": life.if_then(p.get("block"))}.items() if v}
+        return {k: v for k, v in {"goal": g and planner.goal_line(g), "experience": p.get("level"), "why_they_run": p.get("why"), "what_gets_in_the_way": p.get("block"), "agreed_answer_to_that": life.if_then(p.get("block")), "asked_to_plan_around": p.get("extras")}.items() if v}
 
     def brief(self, s):
         return s and {k: v for k, v in {"session_id": s["id"], "date": s["date"], "weekday": day_name(s["date"]), "title": s["title"], "kind": KINDS[s["kind"]], "minutes": s["minutes"],
@@ -692,7 +697,7 @@ class Coach:
                 "watch_note": (run.get("note") or "")[:500] or None,
                 "recovery": {k: rec[k] for k in ("score", "state", "hrv7", "hrv_base", "hrv_low", "rhr7", "rhr_base", "sleep_min", "missing")} | {"sleep": rec["sleep_min"] and hm(rec["sleep_min"])},
                 "earlier_similar_sessions": similar, "last_weeks": t3, "load": self.load_now(),
-                "easy_share_3_weeks_pct": calc.easy_share(done, self.today), "flags": flags, "old_injuries": self.profile["injuries"], "decision": decision["text"] or "No change to the plan.",
+                "easy_share_3_weeks_pct": calc.easy_share(done, self.today) if rules.hr_known(self.profile) else None, "flags": flags, "old_injuries": self.profile["injuries"], "decision": decision["text"] or "No change to the plan.",
                 "next_session": self.brief(self.next_session()), "coming_sessions": [self.brief(x) for x in self.coming(9)], "missing": missing}
 
     def compare(self, run, s, reps):
@@ -1160,7 +1165,7 @@ class Coach:
         facts = {"message": text, "person": self.person(), "today": t, "weekday": day_name(t), "phase": self.phase(), "race": self.profile["race"], "goals": self.profile["goals"], **({"goal": planner.goal_line(self.profile["goal"])} if self.profile.get("goal") else {}), "injuries": self.profile["injuries"],
                  "coming_sessions": [self.brief(s) for s in self.coming(14)], "recent_sessions": recent, "free_days": [{"date": x, "weekday": day_name(x)} for i in range(8) if (x := add_days(t, i)) not in {y["date"] for y in self.coming(8) if y["kind"] in RUN_KINDS}], "recent_runs": [self.run_line(r) for r in self.s.runs(add_days(t, -10))],
                  "weeks": [{"week_of": k, "km": w["km"], "time": hm(w["minutes"])} for k, w in list(done.items())[-6:]], "recovery": rec, "load": self.load_now(),
-                 "zones_bpm": calc.zones(self.profile["lthr"]), "easy_hr_cap": rules.hr_cap("easy", self.profile, self.limits), "flags": self.standing_flags(), "limits_in_force": self.in_force(), "goal_check": self.goal_check(),
+                 "zones_bpm": calc.zones(self.profile["lthr"]) if rules.hr_known(self.profile) else None, "easy_hr_cap": rules.hr_cap("easy", self.profile, self.limits), "flags": self.standing_flags(), "limits_in_force": self.in_force(), "goal_check": self.goal_check(),
                  "season_ahead": [{k: r[k] for k in ("week", "phase", "km", "long_km", "down")} for r in self.s.get("season", []) if r["week"] >= monday(t)],
                  "sources": [{"title": h["title"], "author": h["author"], "excerpt": h["text"]} for h in hits], "earlier_messages": [{"who": m["role"], "text": m["text"][:300]} for m in said[-6:]]}
 

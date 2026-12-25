@@ -196,6 +196,6 @@ svg text { font:11px var(--face); fill:var(--ink3); } .bar { fill:var(--c); } .b
   [draggable=true] { cursor:grab; } button:not(.go, .plain, .rpe button, [aria-pressed=true]):hover, #tabs a:hover { background:color-mix(in srgb, var(--ink) 9%, var(--card)); } .go:hover { background:color-mix(in srgb, var(--pill) 86%, var(--canvas)); } .rpe button:hover { background:color-mix(in srgb, var(--c) 34%, var(--card)); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition:none !important; animation:none !important; scroll-behavior:auto !important; } }
-[data-page=chat]::before { position:fixed; } [data-page=chat] main { padding-top:env(safe-area-inset-top); }
+[data-page=chat]::before { position:fixed; } @media (max-width: 899px) { [data-page=chat] main { padding-top:env(safe-area-inset-top); } }
 .chat-top { position:sticky; top:0; z-index:2; margin:0 -16px; padding:14px 16px 10px; } .chat-top::before { content:""; position:absolute; inset:0 0 -16px; z-index:-1; background:color-mix(in srgb, var(--sky1) 88%, transparent); -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px); -webkit-mask-image:linear-gradient(#000 70%, transparent); mask-image:linear-gradient(#000 70%, transparent); } .chat-top h1 { text-align:center; font-size:18px; }
 .card-btn { background:var(--card); box-shadow:var(--shadow); } .week7 + .xs { margin-top:12px; }

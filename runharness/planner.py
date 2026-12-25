@@ -779,7 +779,7 @@ def propose(p, base, start, lim, tune=None, options=True, first_index=0, new=Non
 
     def no(why, target=False, risk="unready"):
         can = options and not sure and propose({**asked, "goal": {**asked["goal"], "anyway": True}}, base, start, lim, options=False, first_index=first_index, new=new)["ok"]
-        return {"ok": False, "why": why, "goal": g, "can": bool(can), "risk": rules.RISK[risk] if can else None, **(alternatives(p, base, start, lim, target) if options else {})}
+        return {"ok": False, "why": why, "goal": g, "target": target, "can": bool(can), "risk": rules.RISK[risk] if can else None, **(alternatives(p, base, start, lim, target) if options else {})}
     if g["kind"] == "maintain" and p.get("peak_km"):
         g = p["goal"] = {**g, "anchor_km": p["peak_km"]}
     if g["kind"] == "race":

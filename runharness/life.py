@@ -239,6 +239,13 @@ def settle_missed(c, why, lost):
 
 
 # ---------------------------------------------------------------- holidays, busy weeks, days, races, single workouts
+AWAY_WORDS = r"\bholiday|\bvacation|\btravel|\baway\b|\bbusy\b|\bno time\b|\bcan['’]?t run\b"
+
+
+def span(first, last):
+    return f"{D(first).day} {D(first):%B} to {D(last).day} {D(last):%B}"
+
+
 def window(text, today):
     """Dates in a sentence like "holiday from 3 to 10 May" or "busy next week"."""
     from .start import MON, date_in
@@ -252,6 +259,10 @@ def window(text, today):
     named = [date_in(x[0], today)[0] for x in re.findall(rf"\b(\d{{1,2}}(?:st|nd|rd|th)? {MON})\b", t)]
     if len(named) == 2 and all(named) and named[0] <= named[1]:
         return named[0], named[1]
+    if (r := re.search(rf"\b(first|second|third|last) week (?:of|in) {MON}\b", t)) and (one := date_in(f"1 {r[2]}", today)[0]):
+        end = add_days(one[:8] + "28", 4)[:8] + "01"  # the first day of the month after
+        a = add_days(end, -7) if r[1] == "last" else add_days(one, 7 * ("first", "second", "third").index(r[1]))
+        return a, add_days(a, 6)
     n = re.search(r"\b(?:next|for) (two|three|2|3) weeks\b", t)
     if n:
         k = {"two": 2, "three": 3}.get(n[1]) or int(n[1])
@@ -831,11 +842,11 @@ def quick(c, text):
         if day and km and km < g["km"] and day < g["date"]:
             say_replan(c, tuneup(c, km, day), "", "A smaller race on the way is a good idea. Here is what it changes.")
             return True
-    if re.search(r"\bholiday|\bvacation|\btravel|\baway\b|\bbusy\b|\bno time\b|\bcan['’]?t run\b", t) and (w := window(t, c.today)):
+    if re.search(AWAY_WORDS, t) and (w := window(t, c.today)):
         mode = "none" if re.search(r"\bno running\b|\bcan['’]?t run\b|\bwithout running\b", t) else "easy" if re.search(r"\beasy\b|\ba little\b|\bless\b", t) else None
         if not mode:
             c.set_flow({"kind": "away", "from": w[0], "to": w[1]})
-            c.say(f"{D(w[0]).day} {D(w[0]):%B} to {D(w[1]).day} {D(w[1]):%B}. How should I plan those days?", kind="ask", chips=["No running", "Easy only", "Normal"])
+            c.say(f"{span(*w)}. How should I plan those days?", kind="ask", chips=["No running", "Easy only", "Normal"])
         else:
             say_replan(c, away(c, w[0], w[1], mode), "", "Here is how the weeks around it would look.")
         return True

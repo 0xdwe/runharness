@@ -35,8 +35,8 @@ WHY = {"easy": ("Builds your engine without wearing you down.", "You could talk 
 
 
 def hr_known(profile):
-    """Heart-rate targets need a threshold that was measured or set, not guessed from age."""
-    return not profile.get("goal") or not str(profile.get("thresholds_from") or "").startswith("estimated")
+    """Heart-rate targets need a threshold that was measured or set, not guessed. A plan from before goals existed keeps its own."""
+    return bool(profile.get("onboarded") and not profile.get("goal")) or not str(profile.get("thresholds_from") or "").startswith("estimated")
 
 
 def target_type(profile, kind=None):
@@ -91,20 +91,20 @@ def make(profile, limits, day, kind, minutes=0, reps=0, work_min=0, rest_min=0, 
         return _make_goal(profile, limits, day, kind, minutes, reps, work_min, rest_min, note, at, ends, extra)
     steps = workout.build(kind, minutes, reps, work_min, rest_min)
     minutes = workout.total_min(steps) if steps else minutes
-    cap = rules.hr_cap(kind, profile, limits)
+    cap, known = rules.hr_cap(kind, profile, limits), hr_known(profile)
     lthr = profile["lthr"]
     note = " ".join(x for x in re.split(r"(?<=[.!?])\s+", note.strip()[:200]) if not re.search(r"\bHR\b|\bbpm\b", x))  # heart-rate targets come from code only
     target = None
     if kind in workout.WORK_ZONE:
         lo, hi = workout.WORK_ZONE[kind]
-        target = f"Reps at HR {bpm(lo, lthr)}–{bpm(hi, lthr)}." if kind != "intervals" else "Reps by pace, not HR: it lags."
+        target = "Reps by pace, not HR: it lags." if kind == "intervals" else f"Reps at HR {bpm(lo, lthr)}–{bpm(hi, lthr)}." if known else "Reps by effort."
         target += " Finish with one rep in the tank."
     elif cap and kind in ("easy", "long", "recovery"):
         target = f"HR {cap} or lower."
     return {"id": new_id(), "date": day, "kind": kind, "title": title_of(kind, minutes, reps, work_min), "minutes": minutes,
             "km": km_of(steps, profile) if steps else extra.pop("km", 0), "hard_min": workout.hard_min(steps), "steps": steps, "hr_cap": cap,
             "shape": {"reps": reps, "work_min": work_min, "rest_min": rest_min}, "note": note,
-            "intent": " ".join(x for x in (note, target) if x), "status": "planned", "origin": "runharness", "sync": "local", **extra}
+            "intent": " ".join(x for x in (note, target) if x), "status": "planned", "origin": "runharness", "sync": "local", **({} if known else {"target": "effort"}), **extra}
 
 
 def _make_goal(profile, limits, day, kind, minutes, reps, work_min, rest_min, note, at, ends, extra):

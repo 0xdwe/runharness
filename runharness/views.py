@@ -96,6 +96,9 @@ def today(c):
         head, sub = f"{when(c, nxt['date'])}: {_low(nxt['title'])}.", nxt["intent"]
         head = head if done_today else "Rest today."
         sub = sub if done_today else f"{when(c, nxt['date'])}: {_low(nxt['title'])}. {nxt['intent']}"
+        if not done_today and (g := goal(c)) and g["starts"]:  # nothing is planned before the first week, and that isn't the same as rest
+            head = f"Your plan starts on {day_name(g['starts'])}."
+            sub = ("Until then, carry on the way you train now. " if g["trained"] else "") + f"Your first run is {'tomorrow' if when(c, nxt['date']) == 'Tomorrow' else 'on ' + when(c, nxt['date'])}: {_low(nxt['title'])}. {nxt['intent']}"
     if not note:
         if pend:
             note, link = f"I'd like your answer on something: {_low(pend[0]['title'])}.", "plan"
@@ -120,7 +123,7 @@ def today(c):
             "rest": pain and {"where": pain["where"], "until": day_name(pain["until"]), "left": max(0, (D(pain["until"]) - D(t)).days)},
             "goal": goal(c), "next": None if hold or pain else life.whats_next(c), "answer": life.if_then(p.get("block")), "said": p.get("why") or None, "missed": [s["title"] for s in life.missed_now(c)] if p.get("goal") and not (hold or pain) else [], "units": p["units"],
             "recovery": rec, "week": {"km": tot["done"], "plan": tot["km"], "minutes": round(tot["done_min"]), "plan_minutes": round(tot["minutes"]), "days": [
-                {"day": plan.WD[i], "date": d, "items": [{"kind": s["kind"], "status": "off" if off(c, s) else s["status"], "hard": is_hard(s), "title": s["title"]} for s in wk if s["date"] == d and s["status"] != "dropped" and s["kind"] != "rest"], "today": d == t}
+                {"day": plan.WD[i], "date": d, "items": [{"kind": s["kind"], "status": "off" if off(c, s) else s["status"], "hard": is_hard(s), "title": s["title"]} for s in wk if s["date"] == d and s["status"] != "dropped" and s["kind"] != "rest"] or [{"kind": "easy", "status": "done", "hard": False, "title": r["title"]} for r in ran(c, d)][:1], "today": d == t}
                 for i in range(7) for d in [add_days(monday(t), i)]]},
             "phase": c.phase(), "race": race and {"name": race["name"], "days": (D(race["date"]) - D(t)).days}, "road": road(c), "pending": len(pend), "easy_only": c.s.get("easy_only") if (c.s.get("easy_only") or {}).get("until", "") > t else None}
 
@@ -143,8 +146,9 @@ def goal(c):
         return None
     out = {"kind": g["kind"], "line": planner.goal_line(g), "phase": c.phase(), "trained": bool(g.get("trained"))}
     i = next((i for i, w in enumerate(season) if w["week"] == m), None)
+    out["starts"] = season[0]["week"] if season and season[0]["week"] > m else None
     if g["kind"] in ("start", "comeback", "recover"):
-        out.update(show="steps", week=None if i is None else i + 1, of=len(season), starts=season[0]["week"] if season and i is None and season[0]["week"] > m else None)
+        out.update(show="steps", week=None if i is None else i + 1, of=len(season))
     if g["kind"] == "race":
         r = life.expected(c)
         out.update(show="countdown", days=(D(g["date"]) - D(t)).days, name=(p.get("race") or {}).get("name"), range=r and r["text"], basis=r and r["basis"], sure=r and r["sure"], week=None if i is None else i + 1, of=len(season))
@@ -177,13 +181,19 @@ def this_week(c):
     return {"done": done["km"], "done_min": done["minutes"], "km": round(done["km"] + todo["km"], 1), "minutes": done["minutes"] + todo["minutes"]}
 
 
+def ran(c, day):
+    """Runs that belong to no planned session: extra ones, and those from before the plan."""
+    shown = {s.get("run_id") for s in c.s.sessions(day, day) if s["status"] != "dropped"}
+    return [{"id": r["id"], "title": r["name"], "km": r.get("km"), "time": hm(r["secs"] / 60) if r.get("secs") else None} for r in c.s.runs(day, day) if r["id"] not in shown]
+
+
 def week(c, m):
     items = [s for s in c.s.sessions(m, add_days(m, 6)) if s["kind"] != "rest"]
     planned = m <= monday(c.today) and bool(items or c.profile["onboarded"]) or any(p["kind"] == "week" and p.get("week") == m for p in c.s.proposals("approved"))
     live = [s for s in items if s["status"] not in ("dropped", "missed")]
     tot = rules.week_totals([s for s in live if not off(c, s)]) if m != monday(c.today) else this_week(c)
     return {"week": m, "planned": planned, "title": "This week" if m == monday(c.today) else "Next week" if m == add_days(monday(c.today), 7) else f"Week of {D(m).day} {D(m):%b}",
-            "km": tot["km"], "time": hm(tot["minutes"]), "days": [{"date": d, "day": day_name(d), "num": D(d).day, "today": d == c.today, "items": [{**session(s, c), "off": off(c, s)} for s in items if s["date"] == d and s["status"] != "dropped"]} for i in range(7) for d in [add_days(m, i)]],
+            "km": tot["km"], "time": hm(tot["minutes"]), "days": [{"date": d, "day": day_name(d), "num": D(d).day, "today": d == c.today, "items": [{**session(s, c), "off": off(c, s)} for s in items if s["date"] == d and s["status"] != "dropped"], "ran": ran(c, d)} for i in range(7) for d in [add_days(m, i)]],
             "flags": [f for f in rules.structure_flags(live)], "unsynced": [s.get("sync_error") or "Not on your calendar yet." for s in live if s["origin"] == "runharness" and s["sync"] != "written" and c.today <= s["date"] <= add_days(c.today, 28) and (c.hub() or not c.profile.get("goal"))]}
 
 
@@ -231,7 +241,7 @@ def run(c, rid):
     if d and d.get("next_session"):
         d["next_session"] = session(d["next_session"], c)
     reps = [{"name": f"Rep {i + 1}", "pace": l.get("pace"), "hr": l.get("avg_hr") and round(l["avg_hr"]), "time": hm(l["secs"] / 60)} for i, l in enumerate(rules.reps_of(r))]
-    z = calc.split3(r, c.profile["lthr"], c.limits["easy_top"])
+    z = calc.split3(r, c.profile["lthr"], c.limits["easy_top"]) if rules.hr_known(c.profile) else []
     return {"id": rid, "kind": (s or {}).get("kind") or "easy", "date": r["start"][:10], "day": f"{day_name(r['start'][:10])} {D(r['start'][:10]).day} {D(r['start'][:10]):%B}", "title": (s or {}).get("title") or r["name"], "km": r.get("km"), "time": hm(r["secs"] / 60) if r.get("secs") else None,
             "pace": pace(r.get("secs"), r.get("km")), "avg_hr": r.get("avg_hr") and round(r["avg_hr"]), "max_hr": r.get("max_hr") and round(r["max_hr"]), "elev": r.get("elev") and round(r["elev"]), "drift": r.get("decoupling"),
             "load": round(calc.session_load(r["secs"] / 60, fb["rpe"])) if fb.get("rpe") and r.get("secs") else None, "reps": reps, "split": [round(100 * x / sum(z)) for x in z] if sum(z) else None,

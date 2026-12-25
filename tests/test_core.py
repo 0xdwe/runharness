@@ -578,3 +578,39 @@ def test_miles_reach_every_answer(web):
     assert views.miles("Reps were 4:40 / 4:38 / 4:36 per km") == "Reps were 7:31 / 7:27 / 7:24 per mile"
     assert views.miles("34.0 → 39.5 km") == "21.1 → 24.5 mi" and views.miles("On 12 May 2026, 10 km") == "On 12 May 2026, 6.2 mi"
     assert views.miles({"unit": "km", "value": 10, "series": [{"v": 10}]}) == {"unit": "mi", "value": 6.2, "series": [{"v": 6.2}]}
+
+
+# --- before a plan, and runs from elsewhere
+
+def test_a_guessed_threshold_never_judges_a_run():
+    srv = demo.server(TODAY)
+    srv.thresholds = {"lthr": 185, "max_hr": 195}
+    hub = srv.client()
+    c = Coach(Store(":memory:"), hub=lambda: hub, today=lambda: TODAY)
+    assert rules.hr_cap("easy", c.profile, c.limits) is None and c.make(TODAY, "easy", 45)["hr_cap"] is None and "HR" not in c.make(TODAY, "sub_t", 0, 3, 10, 2)["intent"]
+    c.sync()
+    assert (c.profile["lthr"], c.profile["thresholds_from"]) == (185, "Intervals.icu") and rules.hr_cap("easy", c.profile, c.limits) == 157
+    srv.thresholds = {"lthr": None}  # the hub doesn't know it either
+    c = Coach(Store(":memory:"), hub=lambda: hub, today=lambda: TODAY)
+    c.sync()
+    assert not [f for f in c.standing_flags() if f["key"] == "easy_share"] and views.run(c, c.s.runs()[-1]["id"])["split"] is None
+
+
+def test_drift_is_worked_out_when_the_hub_leaves_it_out():
+    srv = demo.server(TODAY)
+    for a in srv.activities:
+        a.pop("decoupling")
+    hub = srv.client()
+    c = Coach(Store(":memory:"), hub=lambda: hub, today=lambda: TODAY)
+    c.sync()
+    long = [r for r in c.s.runs() if r.get("series") and r["secs"] >= 2400]
+    assert long and all(r.get("decoupling") is not None for r in long)
+
+
+def test_runs_from_before_the_plan_are_not_shown_as_rest():
+    hub = demo.server(TODAY).client()
+    c = Coach(Store(":memory:"), hub=lambda: hub, today=lambda: TODAY)
+    c.sync()
+    done = {r["start"][:10] for r in c.s.runs(calc.monday(TODAY), TODAY)}
+    assert done and {x["date"] for x in views.plan_view(c)["weeks"][0]["days"] if x["ran"]} == done
+    assert {x["date"] for x in views.today(c)["week"]["days"] if x["items"]} == done

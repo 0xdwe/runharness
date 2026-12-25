@@ -1,6 +1,6 @@
-"""The 24 acceptance scenarios. Demo data, a scripted fake brain, a fake calendar, no network.
+"""The 32 acceptance scenarios. Demo data, a scripted fake brain, a fake calendar, no network.
 
-1 to 12: the after-run flow and the safety rules. 13 to 24: a plan for any runner, and what happens to it in real life.
+1 to 12: the after-run flow and the safety rules. 13 to 24: a plan for any runner, and what happens to it in real life. 25 to 32: joining midway, own choices, and being heard.
 """
 import collections
 import gzip
@@ -283,6 +283,7 @@ def test_12_switching_brains_keeps_facts_flags_and_limits():
 
 # ================================================================ a coach for any runner: scenarios 13 to 24
 NOW = "2030-05-14"  # a Tuesday
+THURSDAY = "2030-05-16"  # too late in the week for a plan to start in it
 DAYS4 = ["Tue", "Thu", "Sat", "Sun"]
 
 
@@ -772,3 +773,61 @@ def test_going_back_forgets_the_biggest_week_of_the_earlier_goal():
     assert c.s.get("start")["peak"]
     start.step(c, {"back": True})
     assert not c.s.get("start")["peak"]
+
+
+def test_31_what_was_said_in_the_start_counts():
+    """Three first days: a beginner, a 10K runner and somebody in the middle of a marathon plan."""
+    # the runner's own words are kept, a holiday becomes part of the plan, and gym days that were said aren't asked again
+    first = "I run about 25 km a week and want to run a 10K on 18 August"
+    c = runner(clock=[THURSDAY])
+    v, seen = interview(c, first, extras="gym on Mondays, and I'm on holiday from 3 to 9 June", away="No running")
+    assert "away" in seen and "strength_days" not in seen and v["screen"] == "preview"
+    assert "holiday from 3 to 9 June" in v["plan"]["told"]["words"] and any("3 June" in x for x in v["plan"]["told"]["used"]) and any("Mon" in x for x in v["plan"]["told"]["used"])
+    assert start.accept(c)["ok"]
+    assert not [s for s in c.s.sessions("2030-06-03", "2030-06-09") if s["kind"] in rules.RUN_KINDS]
+    assert "holiday" in c.person()["asked_to_plan_around"]
+    # words that code can't use are still kept, and it says so
+    c = runner(clock=[THURSDAY])
+    v, _ = interview(c, "I've never run before, I want to run 5k", extras="my knees are a bit creaky")
+    assert v["plan"]["told"] == {"words": "my knees are a bit creaky", "used": []}
+
+    # nobody in training is told to rest until the plan starts
+    c = runner(clock=[THURSDAY])
+    v = ask(c, "I'm in week 8 of a 16 week marathon plan, race on 14 July, about 50 km a week", "None of these")
+    assert v["question"]["key"] == "past" and [w["km"] for w in v["question"]["past"]] == [50] * 4 and v["question"]["told"]
+    v = ask(c, {"past": [{"week": w["week"], "km": k, "long": n} for w, k, n in zip(v["question"]["past"], (44, 48, 36, 52), (24, 26, 18, 28))]}, "5 years", "Finishing well", {"days": ["Tue", "Wed", "Thu", "Sat", "Sun"], "long_day": "Sun"}, "1h15", "", "Nothing really", "Skip")
+    assert v["screen"] == "preview" and c.s.get("start")["d"]["max_min"] == 75 and start.accept(c)["ok"]
+    t = views.today(c)
+    assert "Rest" not in t["headline"] and "starts on Monday" in t["headline"] and "carry on the way you train now" in t["sub"]
+
+    # "already training?" is only offered where it can change the answer
+    c = runner(clock=[THURSDAY])
+    v, _ = interview(c, "I run about 25 km a week and want a 10K in under 40 minutes on 18 August", best="10k in 52:30")
+    assert v["screen"] == "declined" and not v["declined"]["training"]
+
+
+def test_32_typed_answers_are_read_or_asked_again():
+    def said(key, text):
+        c = runner()
+        st = {**start.fresh(c), "goal": {"kind": "race", "km": 10}}
+        return start.answer(c, st, key, text, {}), {**st["goal"], **st["d"]}
+    for text, want in (("1h15", 75), ("half an hour", 30), ("about an hour, more on Sundays", 60), ("an hour and a half", 90), ("1.5 hours", 90), ("45", 45), ("1:15", 75), ("No limit", None), ("1 hour", 60), ("30 minutes", 30), ("2 hours", 120)):
+        assert said("max_min", text)[1]["max_min"] == want, text
+    for text, want in (("maybe 2 minutes", 2), ("30 seconds", 0), ("Not at all yet", 0), ("20 minutes or more", 20), ("half an hour", 30), ("a minute", 1)):
+        assert said("can_run", text)[1]["can_run"] == want, text
+    for text, want in (("about 2 years", "regular"), ("5 years", "experienced"), ("6 months", "new"), ("two years", "regular"), ("since 2020", "experienced"), ("Less than a year", "new"), ("1 to 3 years", "regular"), ("More than 3 years", "experienced")):
+        assert said("level", text)[1]["level"] == want, text
+    for key, text in (("max_min", "it depends"), ("max_min", "5 min"), ("can_run", "2 km"), ("level", "on and off")):
+        assert said(key, text)[0], (key, text)
+    # health: a typed "no, but ..." is never a no
+    for text, want in (("No, but I have a heart condition", "heart"), ("nothing except diabetes", "metabolic"), ("I'm pregnant", "birth"), ("no but my knee hurts", "injury")):
+        assert said("health", text)[1].get("clear") == want, text
+    for text in ("no", "None", "nothing", "None of these"):
+        assert said("health", text)[1]["health"].startswith("Nothing reported"), text
+    for text in ("I have asthma", "no, but high blood pressure", "my dad had a heart attack"):
+        hint, d = said("health", text)
+        assert hint and "health" not in d and d["told"] == text, text
+    assert said("health", "I'm 16")[1]["age"] < 18
+    # dates with numbers, only when the order of day and month is certain
+    for text, want in (("10k race 18/04/2031", "2031-04-18"), ("race day 21.02.2031", "2031-02-21"), ("marathon 21/6", "2030-06-21"), ("race 04/18/2031", "2031-04-18"), ("race 05/06/2031", None), ("half marathon 21.1 km", None), ("I train 24/7", None)):
+        assert start.date_in(text, NOW)[0] == want, text
